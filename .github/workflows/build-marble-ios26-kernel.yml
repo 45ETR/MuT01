@@ -436,6 +436,30 @@ jobs:
           PY
           grep -rn 'at register time' tree --include=MiniIOMobileFramebuffer.cpp | head -3
 
+      - name: Qualify without the 4 KiB live-map loop (marble_gpu_quick)
+        run: |
+          set -e -o pipefail
+          cd tree
+          cat > /tmp/quick.py.b64 <<'EOF'
+          CmltcG9ydCBzeXMKcD0nYnNkL2Rldi9tYXJibGVfYWRyZW5vLmMnCnM9b3BlbihwKS5yZWFkKCkKaWYgJ21hcmJsZV9ncHVfcXVp
+          Y2snIGluIHM6CiAgICBwcmludCgnbWFyYmxlX2dwdV9xdWljayBhbHJlYWR5IHByZXNlbnQnKTsgc3lzLmV4aXQoMCkKb2xkID0g
+          KCJzdGF0aWMgaW50IGJvYXJkX3J1bnRpbWVfd29yayhjb25zdCBNYXJibGVDcElvICppbyxNYXJibGVCbGl0UmVzdWx0ICpiKVxu
+          e1xuIgogICAgICAgIiAgICBydW50aW1lX2FjdGl2ZT0xO1xuIgogICAgICAgIiAgICBydW50aW1lX2dwdV9zdGFydGVkPTE7cnVu
+          dGltZV9wb3NpdGlvbj1iLT53cHRyO3J1bnRpbWVfZmVuY2U9Yi0+ZmVuY2U7XG4iCiAgICAgICAiICAgIGlmKCFib2FyZF9ydW50
+          aW1lX2R5bmFtaWMoaW8sYikpIHsiKQpuZXcgPSAoInN0YXRpYyBpbnQgYm9hcmRfcnVudGltZV93b3JrKGNvbnN0IE1hcmJsZUNw
+          SW8gKmlvLE1hcmJsZUJsaXRSZXN1bHQgKmIpXG57XG4iCiAgICAgICAiICAgIHJ1bnRpbWVfYWN0aXZlPTE7XG4iCiAgICAgICAi
+          ICAgIHJ1bnRpbWVfZ3B1X3N0YXJ0ZWQ9MTtydW50aW1lX3Bvc2l0aW9uPWItPndwdHI7cnVudGltZV9mZW5jZT1iLT5mZW5jZTtc
+          biIKICAgICAgICIgICAgaW50IHF1aWNrPTA7XG4iCiAgICAgICAiICAgIFBFX3BhcnNlX2Jvb3RfYXJnbihcIm1hcmJsZV9ncHVf
+          cXVpY2tcIiwmcXVpY2ssc2l6ZW9mKHF1aWNrKSk7XG4iCiAgICAgICAiICAgIGlmKHF1aWNrKSB7XG4iCiAgICAgICAiICAgICAg
+          ICBtYXJibGVfZ3B1X2xvZyhcIm1hcmJsZS1ncHUtbGl2ZS1tYXA6IGN5Y2xlcyBTS0lQUEVEIChtYXJibGVfZ3B1X3F1aWNrPTEp
+          IHBvcz0ldSBmZW5jZT0ldVxcXFxuXCIscnVudGltZV9wb3NpdGlvbixydW50aW1lX2ZlbmNlKTtcbiIKICAgICAgICIgICAgfSBl
+          bHNlIGlmKCFib2FyZF9ydW50aW1lX2R5bmFtaWMoaW8sYikpIHsiKQppZiBvbGQgbm90IGluIHM6CiAgICByYWlzZSBTeXN0ZW1F
+          eGl0KCdhbmNob3Igbm90IGZvdW5kIGluICcrcCkKb3BlbihwLCd3Jykud3JpdGUocy5yZXBsYWNlKG9sZCxuZXcsMSkpCnByaW50
+          KCdwYXRjaGVkJyxwKQo=
+          EOF
+          base64 -d /tmp/quick.py.b64 > /tmp/quick.py
+          python3 /tmp/quick.py
+          grep -n 'marble_gpu_quick' bsd/dev/marble_adreno.c | head
       - name: Build the kernel
         run: |
           set -eo pipefail
