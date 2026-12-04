@@ -439,7 +439,7 @@ jobs:
       - name: Qualify without the 4 KiB live-map loop (marble_gpu_quick)
         run: |
           set -e -o pipefail
-          cd tree
+          cd tree/xnu-src/xnu-12377.121.6
           cat > /tmp/quick.py.b64 <<'EOF'
           CmltcG9ydCBzeXMKcD0nYnNkL2Rldi9tYXJibGVfYWRyZW5vLmMnCnM9b3BlbihwKS5yZWFkKCkK
           aWYgJ21hcmJsZV9ncHVfcXVpY2snIGluIHM6CiAgICBwcmludCgnbWFyYmxlX2dwdV9xdWljayBh
