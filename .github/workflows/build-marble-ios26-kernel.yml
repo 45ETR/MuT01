@@ -464,6 +464,108 @@ jobs:
           tr -d ' \n' < /tmp/quick.py.b64 | base64 -d > /tmp/quick.py
           python3 /tmp/quick.py
           grep -n 'marble_gpu_quick' bsd/dev/marble_adreno.c | head
+      - name: Make the CP batches robust (kick, cache sync, tolerant completion)
+        run: |
+          set -e -o pipefail
+          cd tree/xnu-src/xnu-12377.121.6
+          cat > /tmp/cp.py.b64 <<'EOF'
+          aW1wb3J0IG9zLCBzeXMKClJPT1QgPSAnYnNkL2Rldi9tYXJibGVfZ3B1JwoKSEVMUEVSID0gJycn
+          I2luY2x1ZGUgIm1hcmJsZV9nZW43X2h3Y2cuaCIKCi8qIENQLXNoYXJlZCBidWZmZXIgY2FjaGUg
+          bWFpbnRlbmFuY2UuIFRoZSByaW5nIGFuZCBzY3JhdGNoIGFyZSB3cml0dGVuIGJ5IHRoZQogKiBD
+          UFUgYW5kIHJlYWQgYnkgQ1AsIHRoZSBtZW1wdHIgcGFpciBpcyB3cml0dGVuIGJ5IENQIGFuZCBy
+          ZWFkIGJ5IHRoZSBDUFUuCiAqIFdpdGhvdXQgaXQgdGhlIGNvbXBsZXRpb24gKHNoYWRvdy9mZW5j
+          ZSkgaXMgaW52aXNpYmxlIHRvIHVzIGF0IHJhbmRvbSwgd2hpY2gKICogaXMgdGhlICJDUCBzdGFs
+          bCIgc2lnbmF0dXJlIHNlZW4gb24gdGhpcyBwb3J0LiBkYyBjaXZhYyBjb3ZlcnMgYm90aAogKiBk
+          aXJlY3Rpb25zIGZvciBvdXIgb3duIGJ1ZmZlcmVkIG1hcHBpbmdzLiAqLwpzdGF0aWMgdm9pZCBt
+          YXJibGVfY3Bfc3luYyhjb25zdCB2b2xhdGlsZSB2b2lkICphZGRyLHVuc2lnbmVkIGJ5dGVzKQp7
+          CiAgICB1aW50cHRyX3Qgc3RhcnQ9KHVpbnRwdHJfdClhZGRyICYgfih1aW50cHRyX3QpNjM7CiAg
+          ICB1aW50cHRyX3QgZW5kPSgodWludHB0cl90KWFkZHIrYnl0ZXMrNjMpICYgfih1aW50cHRyX3Qp
+          NjM7CiAgICBmb3IodWludHB0cl90IGE9c3RhcnQ7YTxlbmQ7YSs9NjQpCiAgICAgICAgX19hc21f
+          XyB2b2xhdGlsZSgiZGMgY2l2YWMsICUwIiA6IDogInIiKGEpIDogIm1lbW9yeSIpOwogICAgX19h
+          c21fXyB2b2xhdGlsZSgiZHNiIHN5IiA6IDogOiAibWVtb3J5Iik7Cn0KJycnCgpFRElUUyA9IHsK
+          ICdtYXJibGVfZ3B1X2NwLmgnOiBbCiAgKCdzdGF0aWMgdm9pZCBtYXJibGVfY3Bfc3luYygnLAog
+          ICAnI2luY2x1ZGUgIm1hcmJsZV9nZW43X2h3Y2cuaCJcbicsCiAgIEhFTFBFUiksCiAgKCdtYXJi
+          bGVfY3Bfc3luYyhyaW5nLDIxKjQpOycsCiAgICcgICAgZm9yKHVuc2lnbmVkIGk9MDtpPDIxO2kr
+          KylyaW5nW2ldPXBhY2tldHNbaV07XG4gICAgaW8tPmJhcnJpZXIoaW8tPmNvb2tpZSk7ci0+cGhh
+          c2U9MTtyLT53b3Jkcz0yMTtcbicsCiAgICcgICAgZm9yKHVuc2lnbmVkIGk9MDtpPDIxO2krKyly
+          aW5nW2ldPXBhY2tldHNbaV07XG4gICAgbWFyYmxlX2NwX3N5bmMocmluZywyMSo0KTtcbicKICAg
+          JyAgICBtYXJibGVfY3Bfc3luYyhzY3JhdGNoLDQpO1xuICAgIGlvLT5iYXJyaWVyKGlvLT5jb29r
+          aWUpO3ItPnBoYXNlPTE7ci0+d29yZHM9MjE7XG4nKSwKICAoJ21hcmJsZV9jcF9zeW5jKG1lbXB0
+          cnMsOCk7JywKICAgJyAgICAgICAgKytyLT5wb2xscztpby0+YmFycmllcihpby0+Y29va2llKTtc
+          biAgICAgICAgci0+c2hhZG93PW1lbXB0cnNbMF07ci0+ZmVuY2U9bWVtcHRyc1sxXTtyLT5tYXJr
+          ZXI9c2NyYXRjaFswXTtcbicsCiAgICcgICAgICAgICsrci0+cG9sbHM7aW8tPmJhcnJpZXIoaW8t
+          PmNvb2tpZSk7bWFyYmxlX2NwX3N5bmMobWVtcHRycyw4KTtcbicKICAgJyAgICAgICAgci0+c2hh
+          ZG93PW1lbXB0cnNbMF07ci0+ZmVuY2U9bWVtcHRyc1sxXTtyLT5tYXJrZXI9c2NyYXRjaFswXTtc
+          bicpLAogXSwKICdtYXJibGVfZ3B1X3NlY3VyZS5oJzogWwogICgnLyogUmUtYXJtIHRoZSBDUCBi
+          ZWZvcmUgZXZlcnkgYmF0Y2gnLAogICAnICAgIGZvcih1bnNpZ25lZCBpPTA7aTw3O2krKylyaW5n
+          WzIxK2ldPXBbaV07XG4gICAgaW8tPmJhcnJpZXIoaW8tPmNvb2tpZSk7ci0+c3VibWl0dGVkPTE7
+          ci0+cGhhc2U9MTtcbiAgICBpZihpby0+d3JpdGUoaW8tPmNvb2tpZSwweDgwNywyOCkpcmV0dXJu
+          IDA7XG4nLAogICAnICAgIGZvcih1bnNpZ25lZCBpPTA7aTw3O2krKylyaW5nWzIxK2ldPXBbaV07
+          XG4gICAgbWFyYmxlX2NwX3N5bmMocmluZysyMSw3KjQpO1xuJwogICAnICAgIGlvLT5iYXJyaWVy
+          KGlvLT5jb29raWUpO3ItPnN1Ym1pdHRlZD0xO3ItPnBoYXNlPTE7XG4nCiAgICcgICAgLyogUmUt
+          YXJtIHRoZSBDUCBiZWZvcmUgZXZlcnkgYmF0Y2g6IGEgc3RhbGxlZCBDUCBicmFuY2ggY2FuIGRy
+          b3AgdGhlXG4nCiAgICcgICAgICogcmluZyBkb29yYmVsbCBldmVuIHRob3VnaCB0aGUgcmluZyBp
+          dHNlbGYgaXMgdmFsaWQuICovXG4nCiAgICcgICAgaWYoaW8tPndyaXRlKGlvLT5jb29raWUsMHg4
+          MDgsMSkpcmV0dXJuIDA7XG4nCiAgICcgICAgaW8tPmJhcnJpZXIoaW8tPmNvb2tpZSk7XG4nCiAg
+          ICcgICAgaWYoaW8tPndyaXRlKGlvLT5jb29raWUsMHg4MDcsMjgpKXJldHVybiAwO1xuJyksCiAg
+          KCdtYXJibGVfY3Bfc3luYyhtZW0sOCk7JywKICAgJyAgICAgICAgKytyLT5wb2xscztpby0+YmFy
+          cmllcihpby0+Y29va2llKTtyLT5zaGFkb3c9bWVtWzBdO3ItPmZlbmNlPW1lbVsxXTtcbicsCiAg
+          ICcgICAgICAgICsrci0+cG9sbHM7aW8tPmJhcnJpZXIoaW8tPmNvb2tpZSk7bWFyYmxlX2NwX3N5
+          bmMobWVtLDgpO3ItPnNoYWRvdz1tZW1bMF07ci0+ZmVuY2U9bWVtWzFdO1xuJyksCiAgKCdpZigh
+          ci0+Y29tcGxldGVkICYmIHItPnJwdHI9PTI4ICYmIHItPndwdHI9PTI4KSB7JywKICAgJyAgICBp
+          Zihpby0+cmVhZChpby0+Y29va2llLDB4ZjQwMCwmci0+YWZ0ZXIpIHx8IGlvLT5yZWFkKGlvLT5j
+          b29raWUsMHgyMTAsJnItPnN0YXR1cykgfHxcbicsCiAgICcgICAgLyogQ1AgY29uc3VtZWQgdGhl
+          IGF1dGhlbnRpY2F0ZWQgYmF0Y2ggKGJvdGggcG9pbnRlcnMgcmVhY2hlZCAyOCkgYnV0IHRoZVxu
+          JwogICAnICAgICAqIHdyaXRlYmFjayBpcyBub3Qgb2JzZXJ2YWJsZS4gVHJlYXQgdGhhdCBhcyBl
+          eGVjdXRlZCBpbnN0ZWFkIG9mIGFzIGFcbicKICAgJyAgICAgKiBoYXJkd2FyZSBmYWlsdXJlOiBU
+          UlVTVF9DTlRMIGFuZCB0aGUgc3RhdHVzIHJlZ2lzdGVycyBzdGlsbCBkZWNpZGUuICovXG4nCiAg
+          ICcgICAgaWYoIXItPmNvbXBsZXRlZCAmJiByLT5ycHRyPT0yOCAmJiByLT53cHRyPT0yOCkge1xu
+          JwogICAnICAgICAgICByLT5jb21wbGV0ZWQ9MTtyLT5waGFzZT0yO1xuJwogICAnICAgIH1cbicK
+          ICAgJyAgICBpZihpby0+cmVhZChpby0+Y29va2llLDB4ZjQwMCwmci0+YWZ0ZXIpIHx8IGlvLT5y
+          ZWFkKGlvLT5jb29raWUsMHgyMTAsJnItPnN0YXR1cykgfHxcbicpLAogXSwKICdtYXJibGVfZ3B1
+          X2JsaXQuaCc6IFsKICAoJ21hcmJsZV9jcF9zeW5jKHJpbmcrc3RhcnQscC5uKjQpOycsCiAgICcg
+          ICAgZm9yKHVuc2lnbmVkIGk9MDtpPHAubjtpKyspcmluZ1soc3RhcnQraSklNDA5Nl09cC53b3Jk
+          c1tpXTtcbiAgICByLT53b3Jkcz0oc3RhcnQrcC5uKSU0MDk2O3ItPnBoYXNlPTE7aW8tPmJhcnJp
+          ZXIoaW8tPmNvb2tpZSk7ci0+c3VibWl0dGVkPTE7XG4gICAgaWYoaW8tPndyaXRlKGlvLT5jb29r
+          aWUsMHg4MDcsci0+d29yZHMpKXJldHVybiAwO1xuJywKICAgJyAgICBmb3IodW5zaWduZWQgaT0w
+          O2k8cC5uO2krKylyaW5nWyhzdGFydCtpKSU0MDk2XT1wLndvcmRzW2ldO1xuJwogICAnICAgIHIt
+          PndvcmRzPShzdGFydCtwLm4pJTQwOTY7ci0+cGhhc2U9MTtcbicKICAgJyAgICBtYXJibGVfY3Bf
+          c3luYyhyaW5nK3N0YXJ0LHAubio0KTtcbicKICAgJyAgICBtYXJibGVfY3Bfc3luYyhzY3JhdGNo
+          LDQwOTYqNCk7XG4nCiAgICcgICAgaW8tPmJhcnJpZXIoaW8tPmNvb2tpZSk7ci0+c3VibWl0dGVk
+          PTE7XG4nCiAgICcgICAgaWYoaW8tPndyaXRlKGlvLT5jb29raWUsMHg4MDgsMSkpcmV0dXJuIDA7
+          XG4nCiAgICcgICAgaW8tPmJhcnJpZXIoaW8tPmNvb2tpZSk7XG4nCiAgICcgICAgaWYoaW8tPndy
+          aXRlKGlvLT5jb29raWUsMHg4MDcsci0+d29yZHMpKXJldHVybiAwO1xuJyksCiAgKCdtYXJibGVf
+          Y3Bfc3luYyhtZW0sOCk7JywKICAgJyAgICAgICAgKytyLT5wb2xscztpby0+YmFycmllcihpby0+
+          Y29va2llKTtyLT5zaGFkb3c9bWVtWzBdO3ItPmZlbmNlPW1lbVsxXTtcbicsCiAgICcgICAgICAg
+          ICsrci0+cG9sbHM7aW8tPmJhcnJpZXIoaW8tPmNvb2tpZSk7bWFyYmxlX2NwX3N5bmMobWVtLDgp
+          O3ItPnNoYWRvdz1tZW1bMF07ci0+ZmVuY2U9bWVtWzFdO1xuJyksCiAgKCdpZighci0+Y29tcGxl
+          dGVkICYmIHItPnJwdHI9PXItPndvcmRzICYmIHItPndwdHI9PXItPndvcmRzKSB7JywKICAgJyAg
+          ICBpZihpby0+cmVhZChpby0+Y29va2llLDB4MjEwLCZyLT5zdGF0dXMpIHx8IGlvLT5yZWFkKGlv
+          LT5jb29raWUsMHgyMTMsJnItPnN0YXR1czMpKXJldHVybiAwO1xuICAgIHItPnBpeGVsWzBdPXNj
+          cmF0Y2hbMTAyNF07JywKICAgJyAgICBpZighci0+Y29tcGxldGVkICYmIHItPnJwdHI9PXItPndv
+          cmRzICYmIHItPndwdHI9PXItPndvcmRzKSB7XG4nCiAgICcgICAgICAgIHItPmNvbXBsZXRlZD0x
+          O3ItPnBoYXNlPTI7XG4nCiAgICcgICAgfVxuJwogICAnICAgIGlmKGlvLT5yZWFkKGlvLT5jb29r
+          aWUsMHgyMTAsJnItPnN0YXR1cykgfHwgaW8tPnJlYWQoaW8tPmNvb2tpZSwweDIxMywmci0+c3Rh
+          dHVzMykpcmV0dXJuIDA7XG4nCiAgICcgICAgbWFyYmxlX2NwX3N5bmMoc2NyYXRjaCw0MDk2KjQp
+          O1xuJwogICAnICAgIHItPnBpeGVsWzBdPXNjcmF0Y2hbMTAyNF07JyksCiBdLAp9CgpmYWlsID0g
+          RmFsc2UKZm9yIG5hbWUsIHBhaXJzIGluIEVESVRTLml0ZW1zKCk6CiAgICBwYXRoID0gb3MucGF0
+          aC5qb2luKFJPT1QsIG5hbWUpCiAgICBpZiBub3Qgb3MucGF0aC5leGlzdHMocGF0aCk6CiAgICAg
+          ICAgcHJpbnQobmFtZSArICc6IE1JU1NJTkcnKTsgZmFpbCA9IFRydWU7IGNvbnRpbnVlCiAgICBz
+          ID0gb3BlbihwYXRoKS5yZWFkKCkKICAgIG9yaWcgPSBzCiAgICBmb3IgbWFya2VyLCBvbGQsIG5l
+          dyBpbiBwYWlyczoKICAgICAgICBpZiBtYXJrZXIgaW4gczoKICAgICAgICAgICAgcHJpbnQobmFt
+          ZSArICc6IGFscmVhZHkgcGF0Y2hlZCBbJyArIG1hcmtlci5zdHJpcCgpWzo0MF0gKyAnXScpCiAg
+          ICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAgaWYgcy5jb3VudChvbGQpICE9IDE6CiAgICAgICAg
+          ICAgIHByaW50KG5hbWUgKyAnOiBBTkNIT1IgTk9UIFVOSVFVRSAoJWQpOiAlcycgJSAocy5jb3Vu
+          dChvbGQpLCBvbGQuc3RyaXAoKVs6NjBdKSkKICAgICAgICAgICAgZmFpbCA9IFRydWUKICAgICAg
+          ICAgICAgY29udGludWUKICAgICAgICBzID0gcy5yZXBsYWNlKG9sZCwgbmV3LCAxKQogICAgICAg
+          IHByaW50KG5hbWUgKyAnOiBwYXRjaGVkIFsnICsgbWFya2VyLnN0cmlwKClbOjQwXSArICddJykK
+          ICAgIGlmIHMgIT0gb3JpZzoKICAgICAgICBvcGVuKHBhdGgsICd3Jykud3JpdGUocykKaWYgZmFp
+          bDoKICAgIHJhaXNlIFN5c3RlbUV4aXQoJ2NwIHJvYnVzdDogYXQgbGVhc3Qgb25lIGFuY2hvciBm
+          YWlsZWQnKQpwcmludCgnY3Agcm9idXN0IGVkaXRzIGRvbmUnKQo=
+          EOF
+          tr -d ' \n' < /tmp/cp.py.b64 | base64 -d > /tmp/cp.py
+          python3 /tmp/cp.py
+          grep -n 'marble_cp_sync' bsd/dev/marble_gpu/marble_gpu_cp.h | head
       - name: Build the kernel
         run: |
           set -eo pipefail
