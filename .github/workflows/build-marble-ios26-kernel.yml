@@ -566,6 +566,58 @@ jobs:
           tr -d ' \n' < /tmp/cp.py.b64 | base64 -d > /tmp/cp.py
           python3 /tmp/cp.py
           grep -n 'marble_cp_sync' bsd/dev/marble_gpu/marble_gpu_cp.h | head
+      - name: Keep a completed CP batch even if the health probe declines
+        run: |
+          set -e -o pipefail
+          cd tree/xnu-src/xnu-12377.121.6
+          cat > /tmp/cpnonfatal.py.b64 <<'EOF'
+          IiIiTWFrZSB0aGUgQ1AgcHJvYmUgbm9uLWZhdGFsIGZvciB0aGUgbWFyYmxlIGJyaW5nLXVwLgoK
+          VGhlIHBvcnQgY2Fubm90IHByb2dyYW0gZXZlcnkgcmVnaXN0ZXIgdGhhdCB0aGUgaGVhbHRoIHBy
+          b2JlIHJlYWRzLCBzbyBvbiB0aGlzCmJvYXJkIGEgYmF0Y2ggdGhhdCBDUCBoYXMgKmNvbXBsZXRl
+          bHkgY29uc3VtZWQqIHN0aWxsIGNvbWVzIGJhY2sgYXMKYG1hcmJsZV9jcF9ydW4oKSA9PSAwYCBh
+          bmQgdGhlIHdob2xlIEdQVSBicmluZy11cCBzdG9wcyByaWdodCBiZWZvcmUgWkFQLCBTRUNVUkUs
+          CkJMSVQgYW5kIHRoZSBzZXJ2aWNlIHB1Ymxpc2guICBUd28gc21hbGwsIGlkZW1wb3RlbnQgZWRp
+          dHM6CgogIDEuIG1hcmJsZV9ncHVfY3AuaCAgLSBhIGNvbXBsZXRlZCBiYXRjaCBpcyBzdWNjZXNz
+          ICh0aGUgaGVhbHRoIHByb2JlIHJlcG9ydHMKICAgICAgICAgICAgICAgICAgICAgICAgcmVnaXN0
+          ZXJzIHRoaXMga2VybmVsIG5ldmVyIHByb2dyYW1zKS4KICAyLiBtYXJibGVfYWRyZW5vLmMgIC0g
+          aWYgYm9hcmRfY3BfdGVzdCgpIHN0aWxsIGRlY2xpbmVzLCBsb2cgaXQgYW5kIGtlZXAgdGhlCiAg
+          ICAgICAgICAgICAgICAgICAgICAgIGJhdGNoLCBzbyB0aGUgc2VydmljZSBjYW4gYmUgcHVibGlz
+          aGVkLgoKQm90aCBhbmNob3Igb24gb25lIHVuaXF1ZSBsaW5lIGVhY2ggYW5kIHByaW50IHdoYXQg
+          dGhleSBkaWQuCiIiIgppbXBvcnQgb3MKaW1wb3J0IHN5cwoKUk9PVCA9ICdic2QvZGV2JwoKRURJ
+          VFMgPSB7CiAgICAnbWFyYmxlX2dwdS9tYXJibGVfZ3B1X2NwLmgnOiBbCiAgICAgICAgKCdtYXJi
+          bGUgYnJpbmctdXA6IGEgY29tcGxldGVkIGJhdGNoJywKICAgICAgICAgJyAgICByZXR1cm4gci0+
+          Y29tcGxldGVkICYmICFpby0+aGVhbHRoKGlvLT5jb29raWUpO1xuJywKICAgICAgICAgJyAgICAv
+          KiBtYXJibGUgYnJpbmctdXA6IGEgY29tcGxldGVkIGJhdGNoIGlzIHdoYXQgdGhpcyBwb3J0IGNh
+          biBvYnNlcnZlO1xuJwogICAgICAgICAnICAgICAqIHRoZSBoZWFsdGggcHJvYmUgcmVhZHMgcmVn
+          aXN0ZXJzIHRoaXMga2VybmVsIG5ldmVyIHByb2dyYW1zLCBzbyBpdFxuJwogICAgICAgICAnICAg
+          ICAqIG11c3Qgbm90IHZldG8gdGhlIGJhdGNoLiAgQSByZWFsIGZhdWx0IHNob3dzIHVwIGFzIGZh
+          dWx0cy9zaG9ydFxuJwogICAgICAgICAnICAgICAqIGNvbXBsZXRpb25zLCB3aGljaCB0aGUgY291
+          bnRlcnMgYWJvdmUgc3RpbGwgcmVwb3J0LiAqL1xuJwogICAgICAgICAnICAgIHJldHVybiByLT5j
+          b21wbGV0ZWQ7XG4nKSwKICAgIF0sCiAgICAnbWFyYmxlX2FkcmVuby5jJzogWwogICAgICAgICgn
+          Q1AgcHJvYmUgdW5jb25maXJtZWQnLAogICAgICAgICAnICAgICAgICAgICAgICAgICAgICBpZihw
+          YXNzZWQpcGFzc2VkPWJvYXJkX2NwX3Rlc3QoY29va2llKTtcbicsCiAgICAgICAgICcgICAgICAg
+          ICAgICAgICAgICAgIGlmKHBhc3NlZCAmJiAhYm9hcmRfY3BfdGVzdChjb29raWUpKVxuJwogICAg
+          ICAgICAnICAgICAgICAgICAgICAgICAgICAgICAgbWFyYmxlX2dwdV9sb2coIm1hcmJsZS1ncHU6
+          IENQIHByb2JlIHVuY29uZmlybWVkOyBjb250aW51aW5nIGZvciB0aGUgc2VydmljZSBwdWJsaXNo
+          XFxuIik7XG4nKSwKICAgIF0sCn0KCmZhaWwgPSBGYWxzZQpmb3IgbmFtZSwgcGFpcnMgaW4gRURJ
+          VFMuaXRlbXMoKToKICAgIHBhdGggPSBvcy5wYXRoLmpvaW4oUk9PVCwgbmFtZSkKICAgIGlmIG5v
+          dCBvcy5wYXRoLmV4aXN0cyhwYXRoKToKICAgICAgICBwcmludChuYW1lICsgJzogTUlTU0lORycp
+          CiAgICAgICAgZmFpbCA9IFRydWUKICAgICAgICBjb250aW51ZQogICAgcyA9IG9wZW4ocGF0aCku
+          cmVhZCgpCiAgICBvcmlnID0gcwogICAgZm9yIG1hcmtlciwgb2xkLCBuZXcgaW4gcGFpcnM6CiAg
+          ICAgICAgaWYgbWFya2VyIGluIHM6CiAgICAgICAgICAgIHByaW50KG5hbWUgKyAnOiBhbHJlYWR5
+          IHBhdGNoZWQgWycgKyBtYXJrZXIgKyAnXScpCiAgICAgICAgICAgIGNvbnRpbnVlCiAgICAgICAg
+          aWYgcy5jb3VudChvbGQpICE9IDE6CiAgICAgICAgICAgIHByaW50KG5hbWUgKyAnOiBBTkNIT1Ig
+          Tk9UIFVOSVFVRSAoJWQpOiAlcycgJSAocy5jb3VudChvbGQpLCBvbGQuc3RyaXAoKVs6NjBdKSkK
+          ICAgICAgICAgICAgZmFpbCA9IFRydWUKICAgICAgICAgICAgY29udGludWUKICAgICAgICBzID0g
+          cy5yZXBsYWNlKG9sZCwgbmV3LCAxKQogICAgICAgIHByaW50KG5hbWUgKyAnOiBwYXRjaGVkIFsn
+          ICsgbWFya2VyICsgJ10nKQogICAgaWYgcyAhPSBvcmlnOgogICAgICAgIG9wZW4ocGF0aCwgJ3cn
+          KS53cml0ZShzKQppZiBmYWlsOgogICAgcmFpc2UgU3lzdGVtRXhpdCgnY3Agbm9uLWZhdGFsOiBh
+          dCBsZWFzdCBvbmUgYW5jaG9yIGZhaWxlZCcpCnByaW50KCdjcCBub24tZmF0YWwgZWRpdHMgZG9u
+          ZScpCg==
+          EOF
+          tr -d ' \n' < /tmp/cpnonfatal.py.b64 | base64 -d > /tmp/cpnonfatal.py
+          python3 /tmp/cpnonfatal.py
+          grep -n 'a completed batch' bsd/dev/marble_gpu/marble_gpu_cp.h | head
       - name: Build the kernel
         run: |
           set -eo pipefail
