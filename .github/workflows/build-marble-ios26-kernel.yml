@@ -638,6 +638,84 @@ jobs:
           PY
           python3 /tmp/qpub.py
 
+      - name: Submit user batches with the simple ring framing
+        run: |
+          cd tree/xnu-src/xnu-12377.121.6
+          python3 - <<'PY'
+          import base64, pathlib
+          src = base64.b64decode("""IiIiU3VibWl0IHVzZXIgYmF0Y2hlcyB3aXRoIHRoZSBmcmFtaW5nIHRoZSBwcm9iZSBhbHJlYWR5IHByb3ZlZC4KClRoZSBwcm9iZSdzIDIxLXBhY2tldCBi
+          YXRjaCAobWFyYmxlX2NwX3BhY2tldHMpIGlzIGFjY2VwdGVkIGJ5IHRoaXMgQ1AsIGFuZCBzbwppcyB0aGUgc2ltcGxlIHR3by1wYWNrZXQgZmVuY2UgKENQ
+          X1NDUkFUQ0ggKyBDUF9FVkVOVF9XUklURTcpLiAgV2hhdCBubyBydW4gaGFzCmV2ZXIgY29tcGxldGVkIGlzIHRoZSAqZnJhbWVkKiBzdWJtaXNzaW9uIChO
+          YXRpdmVBZHJlbm9SaW5nOjpzdWJtaXRGcmFtZWQpOiBpdHMKcHJvbG9ndWUgc3RhcnRzIHdpdGggQ1BfVEhSRUFEX0NPTlRST0wgfCBTWU5DX1RIUkVBRFMg
+          YXNraW5nIEJSIGFuZCBCViB0bwpyZW5kZXp2b3VzLCBhbmQgbG9nMjEgc2hvd3MgdGhlIENQIHN0b3BwaW5nIGV4YWN0bHkgb25lIGR3b3JkIGludG8gaXQK
+          KHJwdHIgMjEgLT4gMjIsIHN0YXR1cyAweDgwMDAwNSwgZmF1bHQgMCkgd2l0aCB0aGUgZmVuY2UgbmV2ZXIgd3JpdHRlbi4KClNvIHB1Ymxpc2ggdXNlciBi
+          YXRjaGVzIHRocm91Z2ggTmF0aXZlQWRyZW5vUmluZzo6c3VibWl0KCkgLS0gdGhlIHByb2xvZ3VlLWZyZWUKcGF0aCB3aG9zZSBmZW5jZSB3b3JkcyB0aGUg
+          cHJvYmUgYWxyZWFkeSBleGVyY2lzZXMgLS0gYW5kIGtlZXAgZXZlcnkgb3RoZXIgcGFydApvZiB0aGUgcmluZyAoY29udGV4dCByZXNldCBib29ra2VlcGlu
+          ZywgYWRvcHRpb24sIHJldGlyZSkgdW50b3VjaGVkLiAgVGhlIHJpbmcKbG9nIHByaW50ZWQgYnkgbWFyYmxlX2dwdV9yZXBvcnQgdGhlbiBzaG93cyB3aGF0
+          IHRoZSBDUCB3YXMgYWN0dWFsbHkgZ2l2ZW4gaWYKdGhpcyBzdGlsbCBzdGFsbHMuCgpJZGVtcG90ZW50OiBleGl0cyAwIHdoZW4gdGhlIGNoYW5nZSBpcyBh
+          bHJlYWR5IHByZXNlbnQuCiIiIgoKaW1wb3J0IHN5cwoKUEFUSCA9ICdpb2tpdC9LZXJuZWwvTWFyYmxlR1BVUmluZy5pbmMnCgpPTEQgPSAnaWYobWFyYmxl
+          UmluZy5zdWJtaXRGcmFtZWQoaWIsNCpjb3VudCx0aW1lc3RhbXApIT1rSU9SZXR1cm5TdWNjZXNzKXJldHVybiBmYWxzZTsnCk5FVyA9ICgnLyogbG9nMjE6
+          IHRoZSBmcmFtZWQgcHJvbG9ndWUgc3RvcHMgdGhpcyBDUCBvbmUgZHdvcmQgaW47IHRoZSBwcm9iZSBwcm92ZWQgdGhlXG4nCiAgICAgICAnICAgICAqIHBy
+          b2xvZ3VlLWZyZWUgZmVuY2Ugd29ya3MsIHNvIHB1Ymxpc2ggdXNlciBiYXRjaGVzIHRoZSBzYW1lIHdheS4gKi9cbicKICAgICAgICcgICAgaWYobWFyYmxl
+          UmluZy5zdWJtaXQoaWIsNCpjb3VudCx0aW1lc3RhbXApIT1rSU9SZXR1cm5TdWNjZXNzKXJldHVybiBmYWxzZTsnKQoKdGV4dCA9IG9wZW4oUEFUSCkucmVh
+          ZCgpCmlmIE5FVy5zcGxpdGxpbmVzKClbMV0uc3RyaXAoKSBpbiB0ZXh0IGFuZCAnbWFyYmxlUmluZy5zdWJtaXQoJyBpbiB0ZXh0OgogICAgcHJpbnQoJ3Np
+          bXBsZSBmcmFtaW5nIGFscmVhZHkgcHJlc2VudCcpCiAgICBzeXMuZXhpdCgwKQpoaXRzID0gdGV4dC5jb3VudChPTEQpCmlmIGhpdHMgIT0gMToKICAgIHN5
+          cy5leGl0KCdleHBlY3RlZCBleGFjdGx5IG9uZSBzdWJtaXRGcmFtZWQgY2FsbCwgZm91bmQgJWQnICUgaGl0cykKb3BlbihQQVRILCAndycpLndyaXRlKHRl
+          eHQucmVwbGFjZShPTEQsIE5FVywgMSkpCnByaW50KCdwYXRjaGVkJywgUEFUSCkK""").decode()
+          pathlib.Path('/tmp/ringstep.py').write_text(src)
+          PY
+          python3 /tmp/ringstep.py
+          grep -n 'marbleRing.submit(' iokit/Kernel/MarbleGPURing.inc | head
+      - name: Print the last ring submissions when a batch times out
+        run: |
+          cd tree/xnu-src/xnu-12377.121.6
+          python3 - <<'PY'
+          import base64, pathlib
+          src = base64.b64decode("""IiIiUHJpbnQgdGhlIGxhc3QgcmluZyBzdWJtaXNzaW9ucyB3aGVuIGEgYmF0Y2ggdGltZXMgb3V0LgoKTmF0aXZlQWRyZW5vUmluZyBrZWVwcyB0aGUgbGFz
+          dCBmb3VyIHB1Ymxpc2hlZCBiYXRjaGVzIGluCm5hdGl2ZV9hZHJlbm9fcmluZ19sb2cgKHdvcmQgMCBmZW5jZSwgMSBzdGFydCwgMiBlbmQsIDMgbGVuZ3Ro
+          LCB0aGVuIHVwIHRvIDExMgpyaW5nIHdvcmRzKSBleGFjdGx5IHNvIGEgZmVuY2UgdGhlIEdQVSBuZXZlciB3cm90ZSBjYW4gYmUgY29tcGFyZWQgd2l0aCB0
+          aGUKcGFja2V0cyB0aGF0IHNob3VsZCBoYXZlIHdyaXR0ZW4gaXQuICBOb3RoaW5nIHByaW50ZWQgaXQuICBBZGQgdGhhdCB0bwptYXJibGVfZ3B1X3JlcG9y
+          dCwgd2hpY2ggcnVucyBvbiB0aGUgY29tcGxldGlvbi10aW1lb3V0IHBhdGguCgpJZGVtcG90ZW50OiBleGl0cyAwIHdoZW4gdGhlIGR1bXAgaXMgYWxyZWFk
+          eSBwcmVzZW50LgoiIiIKCmltcG9ydCBzeXMKClBBVEggPSAnYnNkL2Rldi9tYXJibGVfYWRyZW5vLmMnCgpBTkNIT1IgPSAoJyAgICBpZihzZXJ2aWNlX3Bl
+          bmRpbmcuYWN0aXZlKW1hcmJsZV9ncHVfbG9nKCJtYXJibGUtZ3B1LXNlcnZpY2U6IHBlbmRpbmcgcG9zPSV1IGZlbmNlPSV1IGZhaWxlZD0ldVxcbiIsXG4n
+          CiAgICAgICAgICAnICAgICAgICBzZXJ2aWNlX3BlbmRpbmcucG9zaXRpb24sc2VydmljZV9wZW5kaW5nLmZlbmNlLHNlcnZpY2VfcGVuZGluZy5mYWlsZWQp
+          O1xuJykKCkRVTVAgPSAnJycKICAgIHsKICAgICAgICBleHRlcm4gdm9sYXRpbGUgdWludDMyX3QgbmF0aXZlX2FkcmVub19yaW5nX2xvZ1s0XVs0KzExMl07
+          CiAgICAgICAgZXh0ZXJuIHZvbGF0aWxlIHVpbnQzMl90IG5hdGl2ZV9hZHJlbm9fcmluZ19sb2dfY291bnQ7CiAgICAgICAgdW5zaWduZWQgcHVibGlzaGVk
+          PW5hdGl2ZV9hZHJlbm9fcmluZ19sb2dfY291bnQ7CiAgICAgICAgZm9yKHVuc2lnbmVkIGs9MDtrPDQ7aysrKSB7CiAgICAgICAgICAgIHZvbGF0aWxlIHVp
+          bnQzMl90ICpyZWM9bmF0aXZlX2FkcmVub19yaW5nX2xvZ1socHVibGlzaGVkLTEtaykmM107CiAgICAgICAgICAgIGlmKCFyZWNbMF0pY29udGludWU7CiAg
+          ICAgICAgICAgIG1hcmJsZV9ncHVfbG9nKCJtYXJibGUtZ3B1LXJpbmc6IGZlbmNlPSV1IHN0YXJ0PSV1IGVuZD0ldSB3b3Jkcz0ldVxcbiIscmVjWzBdLHJl
+          Y1sxXSxyZWNbMl0scmVjWzNdKTsKICAgICAgICAgICAgZm9yKHVuc2lnbmVkIGk9MDtpPHJlY1szXSAmJiBpPDExMjtpKz04KSB7CiAgICAgICAgICAgICAg
+          ICBtYXJibGVfZ3B1X2xvZygibWFyYmxlLWdwdS1yaW5nOiAlMDh4ICUwOHggJTA4eCAlMDh4ICUwOHggJTA4eCAlMDh4ICUwOHhcXG4iLAogICAgICAgICAg
+          ICAgICAgICAgIHJlY1s0K2ldLHJlY1s1K2ldLHJlY1s2K2ldLHJlY1s3K2ldLHJlY1s4K2ldLHJlY1s5K2ldLHJlY1sxMCtpXSxyZWNbMTEraV0pOwogICAg
+          ICAgICAgICB9CiAgICAgICAgfQogICAgICAgIG1hcmJsZV9ncHVfbG9nKCJtYXJibGUtZ3B1LXJpbmc6IHB1Ymxpc2hlZD0ldVxcbiIscHVibGlzaGVkKTsK
+          ICAgIH0KJycnCgp0ZXh0ID0gb3BlbihQQVRIKS5yZWFkKCkKaWYgJ21hcmJsZS1ncHUtcmluZzogcHVibGlzaGVkPScgaW4gdGV4dDoKICAgIHByaW50KCdy
+          aW5nIGR1bXAgYWxyZWFkeSBwcmVzZW50JykKICAgIHN5cy5leGl0KDApCmhpdHMgPSB0ZXh0LmNvdW50KEFOQ0hPUikKaWYgaGl0cyAhPSAxOgogICAgc3lz
+          LmV4aXQoJ2V4cGVjdGVkIGV4YWN0bHkgb25lIHBlbmRpbmctcmVwb3J0IGFuY2hvciwgZm91bmQgJWQnICUgaGl0cykKb3BlbihQQVRILCAndycpLndyaXRl
+          KHRleHQucmVwbGFjZShBTkNIT1IsIEFOQ0hPUiArIERVTVAsIDEpKQpwcmludCgncGF0Y2hlZCcsIFBBVEgpCg==""").decode()
+          pathlib.Path('/tmp/ringstep.py').write_text(src)
+          PY
+          python3 /tmp/ringstep.py
+          grep -n 'marble-gpu-ring: published=' bsd/dev/marble_adreno.c | head
+      - name: Give the first served batch three seconds
+        run: |
+          cd tree/xnu-src/xnu-12377.121.6
+          python3 - <<'PY'
+          import base64, pathlib
+          src = base64.b64decode("""IiIiR2l2ZSB0aGUgZmlyc3Qgc2VydmVkIGJhdGNoIG1vcmUgdGhhbiBvbmUgc2Vjb25kLgoKbWFyYmxlX3BlbmRpbmdfb2JzZXJ2ZSgpIGZhaWxzIGEgYmF0
+          Y2ggYWZ0ZXIgMTAwMDAwMCB1cy4gIFRoZSBmaXJzdCBDb3JlQW5pbWF0aW9uCmZyYW1lIGFycml2ZXMgYmVmb3JlIHRoZSBHTVUgaGFzIHNldHRsZWQgaXRz
+          IGJhbmR3aWR0aCB2b3RlLCBhbmQgdGhlIGNvbXBsZXRpb24KaXMgb25seSBvYnNlcnZlZCBieSBwb2xsaW5nIChubyBHUFUgaW50ZXJydXB0IGlzIHdpcmVk
+          KSwgc28gb25lIHNlY29uZCBpcyB0aWdodC4KVGhyZWUgc2Vjb25kcyBrZWVwcyB0aGUgcG9pc29uLW9uLXRpbWVvdXQgc2VtYW50aWNzIHdoaWxlIHJlbW92
+          aW5nIHRoYXQgZmFsc2UKcG9zaXRpdmUuCgpJZGVtcG90ZW50OiBleGl0cyAwIHdoZW4gdGhlIGNoYW5nZSBpcyBhbHJlYWR5IHByZXNlbnQuCiIiIgoKaW1w
+          b3J0IHN5cwoKUEFUSCA9ICdic2QvZGV2L21hcmJsZV9ncHUvbWFyYmxlX2dwdV9wZW5kaW5nLmgnCgpPTEQgPSAnaWYobm93LXAtPmJlZ2FuX3VzPj0xMDAw
+          MDAwKXtwLT5mYWlsZWQ9MTtyZXR1cm4gLTE7fScKTkVXID0gJ2lmKG5vdy1wLT5iZWdhbl91cz49MzAwMDAwMCl7cC0+ZmFpbGVkPTE7cmV0dXJuIC0xO30n
+          Cgp0ZXh0ID0gb3BlbihQQVRIKS5yZWFkKCkKaWYgTkVXIGluIHRleHQ6CiAgICBwcmludCgnMyBzIHRpbWVvdXQgYWxyZWFkeSBwcmVzZW50JykKICAgIHN5
+          cy5leGl0KDApCmhpdHMgPSB0ZXh0LmNvdW50KE9MRCkKaWYgaGl0cyAhPSAxOgogICAgc3lzLmV4aXQoJ2V4cGVjdGVkIGV4YWN0bHkgb25lIDEgcyB0aW1l
+          b3V0LCBmb3VuZCAlZCcgJSBoaXRzKQpvcGVuKFBBVEgsICd3Jykud3JpdGUodGV4dC5yZXBsYWNlKE9MRCwgTkVXLCAxKSkKcHJpbnQoJ3BhdGNoZWQnLCBQ
+          QVRIKQo=""").decode()
+          pathlib.Path('/tmp/ringstep.py').write_text(src)
+          PY
+          python3 /tmp/ringstep.py
+          grep -n '3000000' bsd/dev/marble_gpu/marble_gpu_pending.h | head
       - name: Build the kernel
         run: |
           set -eo pipefail
