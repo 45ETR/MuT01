@@ -757,6 +757,56 @@ jobs:
           PY
           python3 /tmp/probeib.py
           grep -n 'AdrenoPM4Type7(0x3f,3,out+12)' bsd/dev/marble_gpu/marble_gpu_cp.h | head
+      - name: Make the GMU bring-up 4 KiB-paged and have it say why it refuses
+        run: |
+          cd tree/xnu-src/xnu-12377.121.6
+          python3 - <<'PY'
+          import base64, pathlib
+          src = base64.b64decode("""IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJDSSBzdGVwOiBtYWtlIHRoZSBHTVUgYnJpbmctdXAgNCBLaUItcGFnZWQgYW5kIGdpdmUgaXRzIHJlZnVzYWxz
+          IGEgdm9pY2UuCgpSdW4gZnJvbSB0aGUgeG51IHNvdXJjZSByb290ICh0aGUgdHJlZSB3aXRoIGJzZC9kZXYvbWFyYmxlX2FkcmVuby5jKS4KCjEuIFRoZSBk
+          cml2ZXIgd2FzIHdyaXR0ZW4gZm9yIGEgMTYgS2lCIHBhZ2Uga2VybmVsOyBldmVyeSBicmluZy11cCBidWZmZXIgaXQKICAgb3ducyBpcyBvbmx5IDQgS2lC
+          IGFsaWduZWQgaGVyZSwgc28gdGhlIGAmMHgzZmZmYCBndWFyZHMgcmVqZWN0IHBlcmZlY3RseQogICBnb29kIGJ1ZmZlcnMgKGFuZCBkbyBzbyB3aXRoIGEg
+          c2lsZW50IGByZXR1cm4gMGApLgoyLiBFdmVyeSBgcmV0dXJuIDA7YCBpbnNpZGUgbWFyYmxlX2dtdV9yZXNvdXJjZXNfcGxhbigpL21hcmJsZV90Y21fcGxh
+          bigpIGFuZAogICB0aGUgaW5hY3RpdmVfdGFibGVzKCkgZ3VhcmQgbm93IGxvZ3MgaXRzIHNvdXJjZSBsaW5lLCBzbyB0aGUgbmV4dCBydW4gbmFtZXMKICAg
+          dGhlIGNvbmRpdGlvbiB0aGF0IGdhdmUgdXAuCiIiIgppbXBvcnQgcGF0aGxpYgoKUk9PVCA9IHBhdGhsaWIuUGF0aCgnYnNkL2RldicpClJFUyA9IFJPT1Qg
+          LyAnbWFyYmxlX2dwdS9tYXJibGVfZ211X3Jlc291cmNlcy5oJwpUQ00gPSBST09UIC8gJ21hcmJsZV9ncHUvbWFyYmxlX2dtdV90Y20uaCcKWkFQID0gUk9P
+          VCAvICdtYXJibGVfZ3B1L21hcmJsZV9ncHVfemFwLmgnCkFEUiA9IFJPT1QgLyAnbWFyYmxlX2FkcmVuby5jJwoKRVhURVJOID0gJ2V4dGVybiB2b2lkIG1h
+          cmJsZV9ncHVfbG9nKGNvbnN0IGNoYXIgKmZvcm1hdCwgLi4uKTtcbicKCmZvciBoZWFkZXIgaW4gKFJFUywgVENNKToKICAgIHRleHQgPSBoZWFkZXIucmVh
+          ZF90ZXh0KCkKICAgIGlmICdleHRlcm4gdm9pZCBtYXJibGVfZ3B1X2xvZycgaW4gdGV4dDoKICAgICAgICBjb250aW51ZQogICAgbGluZXMgPSB0ZXh0LnNw
+          bGl0KCdcbicpCiAgICBpbnNlcnRfYXQgPSAwCiAgICBmb3IgaWR4LCBsaW5lIGluIGVudW1lcmF0ZShsaW5lcyk6CiAgICAgICAgaWYgbGluZS5zdGFydHN3
+          aXRoKCcjaW5jbHVkZScpOgogICAgICAgICAgICBpbnNlcnRfYXQgPSBpZHggKyAxCiAgICAgICAgZWxpZiBsaW5lLnN0YXJ0c3dpdGgoJyNwcmFnbWEgb25j
+          ZScpIGFuZCBpbnNlcnRfYXQgPT0gMDoKICAgICAgICAgICAgaW5zZXJ0X2F0ID0gaWR4ICsgMQogICAgbGluZXMuaW5zZXJ0KGluc2VydF9hdCwgJ1xuJyAr
+          IEVYVEVSTi5yc3RyaXAoJ1xuJykpCiAgICBoZWFkZXIud3JpdGVfdGV4dCgnXG4nLmpvaW4obGluZXMpKQogICAgcHJpbnQoJyUtMjhzIGV4dGVybiBtYXJi
+          bGVfZ3B1X2xvZyBhZGRlZCBhdCBsaW5lICVkJyAlIChoZWFkZXIubmFtZSwgaW5zZXJ0X2F0ICsgMSkpCgpNQVNLUyA9IFsKICAgIChSRVMsICcoKGxvZ19w
+          YXxoZmlfcGEpJjB4M2ZmZiknLCAnKChsb2dfcGF8aGZpX3BhKSYweGZmZiknKSwKICAgIChaQVAsICcobWV0YWRhdGEmMHgzZmZmKScsICcobWV0YWRhdGEm
+          MHhmZmYpJyksCiAgICAoQURSLCAnKHBhJjB4M2ZmZikgfHwgKHRwJjB4M2ZmZiknLCAnKHBhJjB4ZmZmKSB8fCAodHAmMHhmZmYpJyksCiAgICAoQURSLCAn
+          KHBhJjB4M2ZmZiknLCAnKHBhJjB4ZmZmKScpLApdCmZvciBwYXRoLCBvbGQsIG5ldyBpbiBNQVNLUzoKICAgIHRleHQgPSBwYXRoLnJlYWRfdGV4dCgpCiAg
+          ICBuID0gdGV4dC5jb3VudChvbGQpCiAgICBpZiBub3QgbjoKICAgICAgICByYWlzZSBTeXN0ZW1FeGl0KCclczogJXIgbm90IGZvdW5kJyAlIChwYXRoLm5h
+          bWUsIG9sZCkpCiAgICBwYXRoLndyaXRlX3RleHQodGV4dC5yZXBsYWNlKG9sZCwgbmV3KSkKICAgIHByaW50KCclLTI4cyA0IEtpQiBtYXNrICVkIHNpdGUo
+          cyknICUgKHBhdGgubmFtZSwgbikpCgpUUkFDRSA9ICgneyBtYXJibGVfZ3B1X2xvZygibWFyYmxlLWdtdS1yZWZ1c2U6IFRBRyBsaW5lICVkXFxuIiwgX19M
+          SU5FX18pOycKICAgICAgICAgJyByZXR1cm4gMDsgfScpCgoKZGVmIGluc3RydW1lbnQocGF0aCwgZnVuYywgdGFnKToKICAgIHRleHQgPSBwYXRoLnJlYWRf
+          dGV4dCgpCiAgICBjYWxsID0gdGV4dC5maW5kKGZ1bmMgKyAnKCcpCiAgICBpZiBjYWxsIDwgMDoKICAgICAgICByYWlzZSBTeXN0ZW1FeGl0KCclczogJXMg
+          bm90IGZvdW5kJyAlIChwYXRoLm5hbWUsIGZ1bmMpKQogICAgbGluZV9zdGFydCA9IHRleHQucmZpbmQoJ1xuJywgMCwgY2FsbCkgKyAxCiAgICBzaWduYXR1
+          cmUgPSB0ZXh0W2xpbmVfc3RhcnQ6Y2FsbF0KICAgIGlmICdzdGF0aWMnIG5vdCBpbiBzaWduYXR1cmU6CiAgICAgICAgcmFpc2UgU3lzdGVtRXhpdCgnJXM6
+          ICVzIGlzIG5vdCBzdGF0aWMgKCUuNDByKScgJSAocGF0aC5uYW1lLCBmdW5jLCBzaWduYXR1cmUpKQogICAgaSA9IHRleHQuaW5kZXgoJ3snLCBjYWxsKQog
+          ICAgYm9keV9zdGFydCA9IGkKICAgIGRlcHRoID0gMAogICAgd2hpbGUgVHJ1ZToKICAgICAgICBpZiB0ZXh0W2ldID09ICd7JzoKICAgICAgICAgICAgZGVw
+          dGggKz0gMQogICAgICAgIGVsaWYgdGV4dFtpXSA9PSAnfSc6CiAgICAgICAgICAgIGRlcHRoIC09IDEKICAgICAgICAgICAgaWYgZGVwdGggPT0gMDoKICAg
+          ICAgICAgICAgICAgIGJvZHlfZW5kID0gaSArIDEKICAgICAgICAgICAgICAgIGJyZWFrCiAgICAgICAgaSArPSAxCiAgICBib2R5ID0gdGV4dFtib2R5X3N0
+          YXJ0OmJvZHlfZW5kXQogICAgbiA9IGJvZHkuY291bnQoJ3JldHVybiAwOycpCiAgICBpZiBub3QgbjoKICAgICAgICByYWlzZSBTeXN0ZW1FeGl0KCclczog
+          bm8gInJldHVybiAwOyIgZm91bmQnICUgZnVuYykKICAgIHRyYWNlZCA9IGJvZHkucmVwbGFjZSgncmV0dXJuIDA7JywgVFJBQ0UucmVwbGFjZSgnVEFHJywg
+          dGFnKSkKICAgIHBhdGgud3JpdGVfdGV4dCh0ZXh0Wzpib2R5X3N0YXJ0XSArIHRyYWNlZCArIHRleHRbYm9keV9lbmQ6XSkKICAgIHByaW50KCclLTI4cyB0
+          cmFjZWQgJWQgcmV0dXJuKHMpIGluICVzJyAlIChwYXRoLm5hbWUsIG4sIGZ1bmMpKQoKCmluc3RydW1lbnQoUkVTLCAnbWFyYmxlX2dtdV9yZXNvdXJjZXNf
+          cGxhbicsICdyZXNvdXJjZXMnKQppbnN0cnVtZW50KFRDTSwgJ21hcmJsZV90Y21fcGxhbicsICd0Y20nKQoKYWRyID0gQURSLnJlYWRfdGV4dCgpCm5lZWRs
+          ZSA9ICdpZighcGEgfHwgIWRhdGEgfHwgKHBhJjQwOTUpIHx8IChkYXRhJjQwOTUpKXJldHVybiAwOycKaWYgbmVlZGxlIG5vdCBpbiBhZHI6CiAgICByYWlz
+          ZSBTeXN0ZW1FeGl0KCdpbmFjdGl2ZV90YWJsZXMgZ3VhcmQgbm90IGZvdW5kJykKYWRyID0gYWRyLnJlcGxhY2UoCiAgICBuZWVkbGUsCiAgICAnaWYoIXBh
+          IHx8ICFkYXRhIHx8IChwYSY0MDk1KSB8fCAoZGF0YSY0MDk1KSknCiAgICAneyBtYXJibGVfZ3B1X2xvZygibWFyYmxlLWdtdS1yZWZ1c2U6IGluYWN0aXZl
+          IGxpbmUgJWQgcGE9JWxseCBkYXRhPSVsbHhcXG4iLCcKICAgICcgX19MSU5FX18sICh1bnNpZ25lZCBsb25nIGxvbmcpcGEsICh1bnNpZ25lZCBsb25nIGxv
+          bmcpZGF0YSk7JwogICAgJyByZXR1cm4gMDsgfScsIDEpCkFEUi53cml0ZV90ZXh0KGFkcikKcHJpbnQoJyUtMjhzIHRyYWNlZCBpbmFjdGl2ZV90YWJsZXMg
+          Z3VhcmQnICUgQURSLm5hbWUpCnByaW50KCdvaycpCg==""").decode()
+          pathlib.Path('/tmp/gmu4k.py').write_text(src)
+          PY
+          python3 /tmp/gmu4k.py
+          grep -n 'marble-gmu-refuse' bsd/dev/marble_gpu/*.h | head
       - name: Build the kernel
         run: |
           set -eo pipefail
