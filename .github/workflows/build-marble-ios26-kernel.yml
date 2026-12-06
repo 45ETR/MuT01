@@ -716,6 +716,47 @@ jobs:
           PY
           python3 /tmp/ringstep.py
           grep -n '3000000' bsd/dev/marble_gpu/marble_gpu_pending.h | head
+      - name: Let the CP probe follow an indirect buffer
+        run: |
+          cd tree/xnu-src/xnu-12377.121.6
+          python3 - <<'PY'
+          import base64, pathlib
+          src = base64.b64decode("""IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJNYWtlIHRoZSBDUCBwcm9iZSBleGVjdXRlIG9uZSByZWFsIGluZGlyZWN0IGJ1ZmZlciwgb24gdGhlIHNhbWUg
+          cmluZy4KClRoZSBwcm9iZSBjdXJyZW50bHkgc3BlbmRzIDIxIHdvcmRzIG9uOiBhIHRocmVhZCBjb250cm9sLCBNRSBpbml0LCBhClJFR19UT19NRU0sIGEg
+          cGxhaW4gdHlwZS03IGFuZCBhbiBldmVudCB3cml0ZS4gIEEgdXNlciBiYXRjaCBkaWZmZXJzIGluIGV4YWN0bHkKb25lIHJlc3BlY3Q6IGl0cyBjb21tYW5k
+          cyBsaXZlIGluIGEgc2VwYXJhdGUgYnVmZmVyIGFuZCBhcmUgcmVhY2hlZCB0aHJvdWdoIGFuCmluZGlyZWN0LWJ1ZmZlciBwYWNrZXQuICBTd2FwIHRoZSBS
+          RUdfVE9fTUVNIGZvciBhbiBJQiB0aGF0IHBvaW50cyBhdCBhIGZvdXJ0aApwYWNrZXQgcGxhY2VkIHJpZ2h0IGFmdGVyIHRoZSBwcm9iZSwgc28gdGhlIHBy
+          b2JlIGFuc3dlcnMgb25lIHF1ZXN0aW9uOgoKICAgIGNhbiB0aGlzIENQIGZvbGxvdyBhbiBpbmRpcmVjdCBidWZmZXIgYXQgYWxsPwoKSWYgdGhlIHByb2Jl
+          IHN0aWxsIHJlcG9ydHMgUEFTUyBhbmQgcnB0cj0yMiB0aGUgSUIgcGF0aCBpcyBmaW5lIGFuZCB0aGUgZmF1bHQgaXMKaW4gdGhlIGJ1ZmZlcnMgdGhlIHBs
+          dWdpbiBvZmZlcnMuICBJZiBpdCBzdG9wcyBvbiB0aGUgSUIgaGVhZGVyIHRoZSBDUCBjYW5ub3QKZmV0Y2ggdGhyb3VnaCB0aGUgU0lEIHdlIGhhbmQgaXQs
+          IGFuZCBubyBhbW91bnQgb2YgcGx1Z2luIHdvcmsgd2lsbCBoZWxwLgoiIiIKaW1wb3J0IHBhdGhsaWIKaW1wb3J0IHN5cwoKU1JDID0gcGF0aGxpYi5QYXRo
+          KCdic2QvZGV2L21hcmJsZV9ncHUvbWFyYmxlX2dwdV9jcC5oJykKCk9MRF9QQUNLRVQgPSAoJyAgICAgICAgQWRyZW5vUE00VHlwZTQoMHg4ODUsMSxvdXQr
+          MTApIHx8IEFkcmVub1BNNFR5cGU3KDB4M2QsMyxvdXQrMTIpIHx8XG4nCiAgICAgICAgICAgICAgJyAgICAgICAgQWRyZW5vUE00VHlwZTcoMHg0Niw0LG91
+          dCsxNikpcmV0dXJuIDA7XG4nKQpORVdfUEFDS0VUID0gKCcgICAgICAgIEFkcmVub1BNNFR5cGU0KDB4ODg1LDEsb3V0KzEwKSB8fCBBZHJlbm9QTTRUeXBl
+          NygweDNmLDMsb3V0KzEyKSB8fFxuJwogICAgICAgICAgICAgICcgICAgICAgIEFkcmVub1BNNFR5cGU3KDB4NDYsNCxvdXQrMTYpKXJldHVybiAwO1xuJykK
+          Ck9MRF9QQVlMT0FEID0gJyAgICBvdXRbMTFdPW1hcmtlcjtvdXRbMTNdPTB4NTAwMDAwO291dFsxNF09MDtvdXRbMTVdPW1hcmtlcjtcbicKIyAweDIwMDAw
+          MCBpcyB0aGUgcmluZyBpdHNlbGY7IHJpbmdbMjFdIGhvbGRzIHRoZSBOT1Agd3JpdHRlbiBieSBtYXJibGVfY3BfcnVuLgpORVdfUEFZTE9BRCA9ICcgICAg
+          b3V0WzExXT1tYXJrZXI7b3V0WzEzXT0weDIwMDA1NDtvdXRbMTRdPTA7b3V0WzE1XT0xO1xuJwoKT0xEX0ZJTEwgPSAnICAgIGZvcih1bnNpZ25lZCBpPTA7
+          aTwyMTtpKyspcmluZ1tpXT1wYWNrZXRzW2ldO1xuJwpORVdfRklMTCA9ICgnICAgIGZvcih1bnNpZ25lZCBpPTA7aTwyMTtpKyspcmluZ1tpXT1wYWNrZXRz
+          W2ldO1xuJwogICAgICAgICAgICAnICAgIC8qIENQX05PUCwgc28gdGhlIGluZGlyZWN0IGJ1ZmZlciBoYXMgb25lIGhhcm1sZXNzIHdvcmQgdG8gcnVuLiAq
+          L1xuJwogICAgICAgICAgICAnICAgIHJpbmdbMjFdPTB4NzAxMDgwMDB1O1xuJykKCk9MRF9XT1JEUyA9ICcgICAgaW8tPmJhcnJpZXIoaW8tPmNvb2tpZSk7
+          ci0+cGhhc2U9MTtyLT53b3Jkcz0yMTtcbicKTkVXX1dPUkRTID0gJyAgICBpby0+YmFycmllcihpby0+Y29va2llKTtyLT5waGFzZT0xO3ItPndvcmRzPTIy
+          O1xuJwoKT0xEX0tJQ0sgPSAnICAgIGlmKGlvLT53cml0ZShpby0+Y29va2llLDB4ODA3LDIxKSlyZXR1cm4gMDtcbicKTkVXX0tJQ0sgPSAnICAgIGlmKGlv
+          LT53cml0ZShpby0+Y29va2llLDB4ODA3LDIyKSlyZXR1cm4gMDtcbicKCk9MRF9ET05FID0gKCcgICAgICAgIGlmKHItPnJwdHI9PTIxICYmIHItPndwdHI9
+          PTIxICYmIHItPmZlbmNlPT0xICYmIHItPm1hcmtlcj09bWFya2VyICYmICcKICAgICAgICAgICAgJ3ItPnNjcmF0Y2g9PW1hcmtlcikge1xuJykKTkVXX0RP
+          TkUgPSAoJyAgICAgICAgaWYoci0+cnB0cj09MjIgJiYgci0+d3B0cj09MjIgJiYgci0+ZmVuY2U9PTEgJiYgci0+bWFya2VyPT1tYXJrZXIgJiYgJwogICAg
+          ICAgICAgICAnci0+c2NyYXRjaD09bWFya2VyKSB7XG4nKQoKCmRlZiBtYWluKCk6CiAgICB0ZXh0ID0gU1JDLnJlYWRfdGV4dCgpCiAgICBpZiAnQWRyZW5v
+          UE00VHlwZTcoMHgzZiwzLG91dCsxMiknIGluIHRleHQ6CiAgICAgICAgcHJpbnQoJ3Byb2JlIGFscmVhZHkgY2FycmllcyB0aGUgaW5kaXJlY3QgYnVmZmVy
+          JykKICAgICAgICByZXR1cm4gMAogICAgZm9yIG9sZCwgbmV3IGluICgoT0xEX1BBQ0tFVCwgTkVXX1BBQ0tFVCksIChPTERfUEFZTE9BRCwgTkVXX1BBWUxP
+          QUQpLAogICAgICAgICAgICAgICAgICAgICAoT0xEX0ZJTEwsIE5FV19GSUxMKSwgKE9MRF9XT1JEUywgTkVXX1dPUkRTKSwKICAgICAgICAgICAgICAgICAg
+          ICAgKE9MRF9LSUNLLCBORVdfS0lDSyksIChPTERfRE9ORSwgTkVXX0RPTkUpKToKICAgICAgICBpZiB0ZXh0LmNvdW50KG9sZCkgIT0gMToKICAgICAgICAg
+          ICAgc3lzLmV4aXQoJ2FuY2hvciBub3QgdW5pcXVlOiAlciAoJWQpJyAlIChvbGQuc3RyaXAoKVs6NjBdLCB0ZXh0LmNvdW50KG9sZCkpKQogICAgICAgIHRl
+          eHQgPSB0ZXh0LnJlcGxhY2Uob2xkLCBuZXcsIDEpCiAgICBTUkMud3JpdGVfdGV4dCh0ZXh0KQogICAgcHJpbnQoJ3Byb2JlIG5vdyBydW5zIG9uZSBpbmRp
+          cmVjdCBidWZmZXIgb2Ygb25lIHdvcmQnKQogICAgcmV0dXJuIDAKCgppZiBfX25hbWVfXyA9PSAnX19tYWluX18nOgogICAgc3lzLmV4aXQobWFpbigpKQo=""").decode()
+          pathlib.Path('/tmp/probeib.py').write_text(src)
+          PY
+          python3 /tmp/probeib.py
+          grep -n 'AdrenoPM4Type7(0x3f,3,out+12)' bsd/dev/marble_gpu/marble_gpu_cp.h | head
       - name: Build the kernel
         run: |
           set -eo pipefail
