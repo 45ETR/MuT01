@@ -993,7 +993,8 @@ jobs:
           pathlib.Path('/tmp/gmualign.py').write_text(src)
           PY
           python3 /tmp/gmualign.py
-          grep -n 'gmu_pair|marble-gmu-refuse: continuity' bsd/dev/marble_adreno.c
+          grep -c 'gmu_pair' bsd/dev/marble_adreno.c
+          grep -c 'marble-gmu-resources: entry' bsd/dev/marble_adreno.c
       - name: Build the kernel
         run: |
           set -eo pipefail
