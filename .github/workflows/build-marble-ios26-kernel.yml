@@ -1403,7 +1403,7 @@ jobs:
           cd tree/xnu-src/xnu-12377.121.6
           python3 - <<'PY'
           import base64
-                    src = base64.b64decode("""
+          src = base64.b64decode("""
           IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwoiIiJGb2xkIHRoZSBxdWljay1hY2NlcHQgZml4ZXMgaW50
           byB0aGUgQ0kgc291cmNlIHRyZWUgKGlkZW1wb3RlbnQpLgoKVGhlIGJyaW5nLXVwIGNhbm5vdCBz
           YXRpc2Z5IHRoZSBwcm9kdWN0aW9uIGdhdGVzIHlldDogdGhlIENQIG5ldmVyIHJ1bnMsIHNvIG5v
