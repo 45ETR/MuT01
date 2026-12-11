@@ -1911,9 +1911,9 @@ jobs:
           pathlib.Path('/tmp/service-first.py').write_text(src)
           PY
           python3 /tmp/service-first.py .
-          grep -c 'service-first' bsd/dev/marble_adreno.c
-          grep -c 'service-first' iokit/Kernel/MarbleGPURing.inc
-          grep -c 'service-first' bsd/dev/marble_gpu/upstream/NativeAdrenoRing.cpp
+          n=$(grep -c 'service-first' bsd/dev/marble_adreno.c || true); echo 'service-first in bsd/dev/marble_adreno.c: '$n; test "$n" -gt 0
+          n=$(grep -c 'service-first' iokit/Kernel/MarbleGPURing.inc || true); echo 'service-first in iokit/Kernel/MarbleGPURing.inc: '$n; test "$n" -gt 0
+          n=$(grep -c 'service-first' bsd/dev/marble_gpu/upstream/NativeAdrenoRing.cpp || true); echo 'service-first in bsd/dev/marble_gpu/upstream/NativeAdrenoRing.cpp: '$n; test "$n" -gt 0
       - name: Record where the CP got to on every publication (marble-cptrace)
         run: |
           cd tree/xnu-src/xnu-12377.121.6
@@ -2038,8 +2038,8 @@ jobs:
           pathlib.Path('/tmp/cptrace.py').write_text(src)
           PY
           python3 /tmp/cptrace.py .
-          grep -c 'cptrace' iokit/Kernel/MarbleGPURing.inc
-          grep -c 'cptrace' bsd/dev/marble_adreno.c
+          n=$(grep -c 'marble_gpu_ringlog' iokit/Kernel/MarbleGPURing.inc || true); echo 'marble_gpu_ringlog in iokit/Kernel/MarbleGPURing.inc: '$n; test "$n" -gt 0
+          n=$(grep -c 'marble_gpu_ringlog' bsd/dev/marble_adreno.c || true); echo 'marble_gpu_ringlog in bsd/dev/marble_adreno.c: '$n; test "$n" -gt 0
       - name: Build the kernel
         run: |
           set -eo pipefail
