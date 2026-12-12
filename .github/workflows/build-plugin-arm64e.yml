@@ -1669,7 +1669,14 @@ jobs:
           ZmACP1mXp8brCPXRiVLoXwwjuNoFqxGEzZLqlN9Ux28/336+/Xz7+fbz7efbz7efbz/ffr79fPv5
           9vPt59vPt59vP99+vv18+/n28+3n28+3ny/2838BxqvBMgAoBQA=
           ENDB64
-          (base64 -d "$RUNNER_TEMP/src.b64" 2>/dev/null || base64 -D "$RUNNER_TEMP/src.b64") > "$RUNNER_TEMP/src.tgz"
+          decoded=0
+          for form in d D; do
+            if base64 -$form < "$RUNNER_TEMP/src.b64" > "$RUNNER_TEMP/src.tgz" 2>/dev/null; then decoded=1; break; fi
+          done
+          if [ "$decoded" != 1 ]; then
+            echo "no base64 here could decode the payload"
+            exit 1
+          fi
           GOT=$(shasum -a 256 "$RUNNER_TEMP/src.tgz" | cut -d' ' -f1)
           echo "the sources: $GOT"
           if [ "$GOT" != "5551e95b13517334e51fb4db193f22635ada36499037ce7f771a7bb7bdab1557" ]; then
