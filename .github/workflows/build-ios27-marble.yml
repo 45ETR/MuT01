@@ -32,7 +32,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 360
     env:
-      DEVICE: ${{ github.workspace }}/work/UniXNU-marble
+      DEVICE: ${{ github.workspace }}/work/UniXNU
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble/ios27_24B119
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -43,7 +43,7 @@ jobs:
         with:
           repository: ${{ inputs.source_repository }}
           ref: ${{ inputs.source_ref }}
-          path: work/UniXNU-marble
+          path: work/UniXNU
           fetch-depth: 1
           token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
 
@@ -62,12 +62,16 @@ jobs:
       - name: Install build tools
         run: |
           set -euo pipefail
-          brew install llvm lld blacktop/tap/ipsw dtc mtools lzfse meson ninja cmake make pkg-config
+          brew install llvm lld blacktop/tap/ipsw dtc mtools lzfse meson ninja cmake make pkg-config glslang shaderc spirv-tools bison flex
           if [[ ! -e /opt/homebrew/opt/llvm ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix llvm)" /opt/homebrew/opt/llvm; fi
           if [[ ! -e /opt/homebrew/opt/lld ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix lld)" /opt/homebrew/opt/lld; fi
           echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
           echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          for formula in glslang shaderc spirv-tools bison flex; do
+            prefix="$(brew --prefix "$formula")"
+            if [[ -d "$prefix/bin" ]]; then echo "$prefix/bin" >> "$GITHUB_PATH"; fi
+          done
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
           sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
@@ -115,13 +119,15 @@ jobs:
           if missing: raise SystemExit('Missing inputs: ' + ', '.join(missing))
           PY
 
-      # Fetch marble ADSP segments from an immutable, device-specific source commit.
-      # Keep source files in RUNNER_TEMP; the kernel_only artifact stages only build outputs.
-      - name: Fetch and assemble marble ADSP firmware
+      # Fetch marble ADSP segments and Adreno 725 GPU microcode. The driver
+      # builder looks them up in $DEVICE/.cache/firmware/marble (the checkout
+      # must live at work/UniXNU so ROOT.parent / 'UniXNU' resolves to it).
+      - name: Fetch and verify marble firmware
         run: |
           set -euo pipefail
+          FIRMWARE="$DEVICE/.cache/firmware/marble"
           SOURCE_ROOT="$RUNNER_TEMP/marble-adsp-source"
-          mkdir -p "$SOURCE_ROOT"
+          mkdir -p "$SOURCE_ROOT" "$FIRMWARE"
           commit="eb8f66daf42b856e5e1845848e2b42ea4eea2cdb"
           base="https://raw.githubusercontent.com/iLtanaka/firmware-xiaomi-marble/$commit/marble"
           curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.mdt" -o "$SOURCE_ROOT/adsp2.mdt"
@@ -130,8 +136,7 @@ jobs:
             curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.b$index" -o "$SOURCE_ROOT/adsp2.b$index"
           done
           curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.b26" -o "$SOURCE_ROOT/adsp2.b26"
-          target="$GITHUB_WORKSPACE/work/UniXNU/.cache/firmware/marble/adsp2.mbn"
-          python3 - "$SOURCE_ROOT" "$target" <<'PY'
+          python3 - "$SOURCE_ROOT" "$FIRMWARE/adsp2.mbn" <<'PY'
           import pathlib, struct, sys
           source, output = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
           metadata = (source / 'adsp2.mdt').read_bytes()
@@ -162,14 +167,61 @@ jobs:
           output.write_bytes(image)
           print(f'{output}: {len(image)} bytes')
           PY
-          test -s "$target"
-          shasum -a 256 "$target"
+          python3 - "$FIRMWARE" <<'PY'
+          import hashlib, pathlib, sys, urllib.request
+          root = pathlib.Path(sys.argv[1])
+          # gmu/sqe come from the uvite vendor tree; zap.mbn from topaz, matching
+          # records/adreno725_firmware.json and records/adreno_zap.json pins.
+          files = [
+              ('gmu_gen70000.bin', '3b74d39ab530d83ec2b5ebde2d7aca5c5ce5284e',
+               'b2d3f0e2a98fd6259ab9ffef16df63265542e6cc9a970d53d476e823d432042a'),
+              ('a730_sqe.fw', '3b74d39ab530d83ec2b5ebde2d7aca5c5ce5284e',
+               'e67d1829f57fc8326d806234b932dc3b78e28a9940df34c70752f17d5f38b7aa'),
+              ('a730_zap.mbn', 'b3503b57d704fe38d76089bd5b2d9f68c76e25f9',
+               'f03e732d07046c01250998d7f1ee2a2fae3e3ae28872320cdd38334e60e9a10e'),
+          ]
+          for name, commit, expected in files:
+              target = root / name
+              url = ('https://raw.githubusercontent.com/adithya2306/'
+                     f'proprietary_vendor_xiaomi_marble/{commit}/proprietary/vendor/firmware/{name}')
+              if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != expected:
+                  with urllib.request.urlopen(url, timeout=120) as response:
+                      target.write_bytes(response.read())
+              digest = hashlib.sha256(target.read_bytes()).hexdigest()
+              if digest != expected:
+                  raise SystemExit(f'{name} SHA-256 mismatch: {digest}')
+              print(f'{target}: {target.stat().st_size} bytes {digest}')
+          PY
+          test -s "$FIRMWARE/adsp2.mbn"
+          shasum -a 256 "$FIRMWARE"/*
+
       - name: Fetch pinned IPSW assets and decrypt 24B119 images
         run: |
           set -euo pipefail
           mkdir -p "$OUTPUT"
           python3 "$DEVICE/scripts/ios27_migration.py" fetch --output "$OUTPUT"
           python3 "$DEVICE/scripts/ios27_migration.py" assets --output "$OUTPUT"
+
+      # The driver builder folds the WCN6855 ath11k objects from
+      # $OUTPUT/wifi/objects into libMarbleBoot.a; without them marble-boot
+      # stays pending and the driver stage exits non-zero.
+      - name: Build WCN6855 Wi-Fi kernel objects
+        env:
+          UNIXNU_XNU_ARCH: arm64e
+          UNIXNU_IOS_VERSION: '27.2'
+        run: |
+          set -euo pipefail
+          WIFI="$OUTPUT/wifi"
+          rm -rf "$WIFI/Ath12kWifi" "$WIFI/objects"
+          mkdir -p "$WIFI"
+          cp -R "$DEVICE/ios27/sources/Ath12kWifi" "$WIFI/Ath12kWifi"
+          if ! python3 "$DEVICE/scripts/build_marble_wifi.py" "$WIFI/Ath12kWifi" "$WIFI/objects" \
+              > "$OUTPUT/wifi-build.log" 2>&1; then
+            tail -n 200 "$OUTPUT/wifi-build.log"
+            exit 1
+          fi
+          test -s "$WIFI/objects/build-report.json"
+          ls "$WIFI/objects"/*.o | wc -l
 
       - name: Build kernel and strict 24B119 prelink
         env:
@@ -179,6 +231,42 @@ jobs:
           set -euo pipefail
           python3 "$DEVICE/scripts/ios27_migration.py" kernel --output "$OUTPUT"
           python3 "$DEVICE/scripts/ios27_migration.py" prelink --output "$OUTPUT"
+
+      # Mesa/Turnip and the Metal bridge need host build tools that the
+      # upstream scripts expect under $OUTPUT/tree/.cache, plus git object
+      # stores for the revision-to-snapshot patches they materialise.
+      - name: Prepare GPU userspace host tools
+        run: |
+          set -euo pipefail
+          CACHE="$OUTPUT/tree/.cache"
+          mkdir -p "$CACHE/mesa-tools/bin" "$CACHE/gpu-reference"
+          if [[ ! -x "$CACHE/mesa-venv/bin/meson" ]]; then
+            python3 -m venv "$CACHE/mesa-venv"
+            "$CACHE/mesa-venv/bin/python" -m pip install --upgrade pip
+            "$CACHE/mesa-venv/bin/python" -m pip install -r "$DEVICE/ios27/source/scripts/requirements-adreno-compiler.txt"
+          fi
+          python3 - "$DEVICE" <<'PY'
+          import json, pathlib, subprocess, sys
+          device = pathlib.Path(sys.argv[1]).resolve()
+          workspace = device.parents[1]
+          record = json.loads((device / 'records/ios27-24B119/source-integration.json').read_text())
+          rows = {row['name']: row for row in record['components']}
+          for name in ('Mesa', 'metal2vulkan'):
+              row = rows[name]
+              repo = workspace / row['repo']
+              print(f"prepare {name}: {repo} @ {row['new_rev']}", flush=True)
+              repo.mkdir(parents=True, exist_ok=True)
+              if not (repo / '.git').is_dir():
+                  subprocess.run(['git', 'init', '--quiet', str(repo)], check=True)
+                  subprocess.run(['git', '-C', str(repo), 'remote', 'add', 'origin', row['url']], check=True)
+              subprocess.run(['git', '-C', str(repo), 'config', 'remote.origin.promisor', 'true'], check=True)
+              subprocess.run(['git', '-C', str(repo), 'config', 'remote.origin.partialclonefilter', 'blob:none'], check=True)
+              present = subprocess.run(['git', '-C', str(repo), 'cat-file', '-e', row['new_rev'] + '^{commit}'],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              if present.returncode:
+                  subprocess.run(['git', '-C', str(repo), 'fetch', '--depth=1', '--filter=blob:none',
+                                  'origin', row['new_rev']], check=True)
+          PY
 
       - name: Build iOS 27 GPU userspace
         run: python3 "$DEVICE/scripts/build_ios27_gpu_userspace.py" all --root "$OUTPUT"
@@ -238,27 +326,51 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/ios27-export/diagnostics"
+          DIAG="$RUNNER_TEMP/ios27-export/diagnostics"
+          mkdir -p "$DIAG"
+          for extra in "$OUTPUT/wifi-build.log" "$OUTPUT/kernel.native.json"; do
+            [[ -f "$extra" ]] && cp "$extra" "$DIAG/"
+          done
           if [[ -d "$OUTPUT/logs" ]]; then
             for log in "$OUTPUT"/logs/*.log; do
               [[ -f "$log" ]] || continue
-              cp "$log" "$RUNNER_TEMP/ios27-export/diagnostics/"
+              cp "$log" "$DIAG/"
               case "$(basename "$log")" in
-                drivers.log|kernel-*.log)
+                drivers.log|kernel-*.log|turnip27.log|metal-plugin27.log|gpu-addon.log)
                   echo "===== $log (last 180 lines) ====="
                   tail -n 180 "$log"
                   ;;
               esac
             done
           fi
+          if [[ -f "$OUTPUT/wifi-build.log" ]]; then
+            echo "===== wifi-build.log (last 120 lines) ====="
+            tail -n 120 "$OUTPUT/wifi-build.log"
+          fi
+          if [[ -d "$OUTPUT/tree/.cache" ]]; then
+            for log in "$OUTPUT"/tree/.cache/mesa-tu-*.log "$OUTPUT"/tree/.cache/build-*.log; do
+              [[ -f "$log" ]] || continue
+              cp "$log" "$DIAG/"
+              echo "===== $log (last 120 lines) ====="
+              tail -n 120 "$log"
+            done
+          fi
+          if [[ -d "$OUTPUT/tree/build/adreno-metal-bridge" ]]; then
+            for log in "$OUTPUT"/tree/build/adreno-metal-bridge/build-*.log; do
+              [[ -f "$log" ]] || continue
+              cp "$log" "$DIAG/"
+              echo "===== $log (last 120 lines) ====="
+              tail -n 120 "$log"
+            done
+          fi
           RECORD_ROOT="$OUTPUT/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837"
-          STATUS="$RUNNER_TEMP/ios27-export/diagnostics/bootstrap-record-status.txt"
+          STATUS="$DIAG/bootstrap-record-status.txt"
           mkdir -p "$(dirname "$STATUS")"
           for rel in bsd/DEVELOPMENT/kern_exec.o.json iokit/DEVELOPMENT/IOPlatformExpert.cpo.json osfmk/DEVELOPMENT/startup.o.json; do
             source="$RECORD_ROOT/$rel"
             if [[ -f "$source" ]]; then
               echo "FOUND $rel" | tee -a "$STATUS"
-              destination="$RUNNER_TEMP/ios27-export/diagnostics/compile-records/$rel"
+              destination="$DIAG/compile-records/$rel"
               mkdir -p "$(dirname "$destination")"
               cp "$source" "$destination"
             else
@@ -268,7 +380,7 @@ jobs:
 
           for family in marble-boot marble-storage marble-gpu; do
             family_root="$OUTPUT/$family"
-            destination="$RUNNER_TEMP/ios27-export/diagnostics/driver-reports/$family"
+            destination="$DIAG/driver-reports/$family"
             if [[ -f "$family_root/build-report.json" ]]; then
               mkdir -p "$destination"
               cp "$family_root/build-report.json" "$destination/"
@@ -279,8 +391,12 @@ jobs:
             fi
           done
           if [[ -f "$OUTPUT/driver-environment.json" ]]; then
-            cp "$OUTPUT/driver-environment.json" "$RUNNER_TEMP/ios27-export/diagnostics/"
+            cp "$OUTPUT/driver-environment.json" "$DIAG/"
           fi
+          if [[ -f "$OUTPUT/gpu/stage/addons/NativeAdrenoMetal.bundle/gpu-build.json" ]]; then
+            cp "$OUTPUT/gpu/stage/addons/NativeAdrenoMetal.bundle/gpu-build.json" "$DIAG/"
+          fi
+
       - name: Upload build outputs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
