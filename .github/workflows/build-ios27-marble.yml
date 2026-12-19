@@ -215,6 +215,34 @@ jobs:
           rm -rf "$WIFI/Ath12kWifi" "$WIFI/objects"
           mkdir -p "$WIFI"
           cp -R "$DEVICE/ios27/sources/Ath12kWifi" "$WIFI/Ath12kWifi"
+          # releng/15.1 has advanced past the locked FreeBSD commit, so a plain
+          # --depth 1 branch clone fails the exact-revision check in
+          # fetch-sources.py. Detach a shallow sparse checkout at the pinned
+          # commit instead; the helper then verifies and reuses it.
+          python3 - "$WIFI/Ath12kWifi/tools/source-lock.json" "$WIFI/Ath12kWifi/deps/freebsd" <<'PY'
+          import json, pathlib, shutil, subprocess, sys
+          lock = json.loads(pathlib.Path(sys.argv[1]).read_text())['freebsd']
+          directory = pathlib.Path(sys.argv[2])
+          if not directory.exists():
+              directory.parent.mkdir(parents=True, exist_ok=True)
+              base = ['git', 'clone', '--quiet', '--no-checkout', '--filter=blob:none',
+                      '--sparse', '--branch', lock['ref']]
+              try:
+                  subprocess.run(base + ['--shallow-since=2026-10-01T00:00:00Z',
+                                         lock['url'], str(directory)], check=True)
+              except subprocess.CalledProcessError:
+                  shutil.rmtree(directory, ignore_errors=True)
+                  subprocess.run(base + ['--depth=100', lock['url'], str(directory)], check=True)
+              subprocess.run(['git', '-C', str(directory), 'checkout', '--quiet',
+                              '--detach', lock['commit']], check=True)
+              subprocess.run(['git', '-C', str(directory), 'sparse-checkout', 'set', '--no-cone',
+                              *lock['paths']], check=True)
+          actual = subprocess.check_output(
+              ['git', '-C', str(directory), 'rev-parse', 'HEAD'], text=True).strip()
+          if actual != lock['commit']:
+              raise SystemExit(f"freebsd checkout differs: {actual}")
+          print('freebsd pinned source ready:', actual)
+          PY
           if ! python3 "$DEVICE/scripts/build_marble_wifi.py" "$WIFI/Ath12kWifi" "$WIFI/objects" \
               > "$OUTPUT/wifi-build.log" 2>&1; then
             tail -n 200 "$OUTPUT/wifi-build.log"
