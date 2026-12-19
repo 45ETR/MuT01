@@ -273,6 +273,70 @@ jobs:
         make -C "$EDK/BaseTools/Source/C" -j4
         test -x "$EDK/BaseTools/Source/C/bin/GenFw"
         ls "$TOOLS/bin"
+    - name: Build Marble UEFI platform firmware
+      run: |
+        set -euo pipefail
+        UEFI="$DEVICE/firmware/Mu-Silicium"
+        EDK="$UEFI/Mu_Basecore"
+        TOOLS="$EDK/BaseTools"
+        CONF="$RUNNER_TEMP/edk2-conf"
+        mkdir -p "$CONF" "$OUTPUT/logs"
+        for name in target tools_def build_rule; do
+          [[ -f "$CONF/$name.txt" ]] || cp "$TOOLS/Conf/$name.template" "$CONF/$name.txt"
+        done
+        export WORKSPACE="$UEFI"
+        export EDK_TOOLS_PATH="$TOOLS"
+        export CONF_PATH="$CONF"
+        export PYTHON_COMMAND="$RUNNER_TEMP/ios27-venv/bin/python"
+        export CLANG_BIN="$DEVICE/firmware/bin/"
+        export PACKAGES_PATH="$UEFI:$UEFI/Platforms/Xiaomi:$OUTPUT/tree/package:$OUTPUT/tree/drivers/DarwinBoot:$EDK:$UEFI/Common/Mu:$UEFI/Common/Mu_OEM_Sample:$UEFI/Silicon/Qualcomm:$UEFI/Silicon/Silicium:$UEFI/Silicium-ACPI:$UEFI/Silicium-ACPI/Platforms/Xiaomi:$UEFI/Silicium-ACPI/Silicon/Qualcomm"
+        export PATH="$RUNNER_TEMP/ios27-venv/bin:$TOOLS/BinWrappers/PosixLike:$TOOLS/Source/C/bin:$PATH"
+        cd "$UEFI"
+        if ! build -p Platforms/Xiaomi/marblePkg/marble.dsc -a AARCH64 -b RELEASE -t CLANGPDB -n 8 \
+            -D FD_BASE=0xA7100000 -D FD_SIZE=0x300000 -D FD_BLOCKS=0x300 \
+            -D DEVICE_MODEL=marble -D MEMORY_PROTECTION=TRUE -D SHIP_MODE=FALSE \
+            -D BUILDID_STRING=marble -D ENABLE_SECUREBOOT=0 > "$OUTPUT/logs/firmware-platform.log" 2>&1; then
+          tail -n 120 "$OUTPUT/logs/firmware-platform.log"
+          exit 1
+        fi
+        FD="$UEFI/Build/marblePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd"
+        test -s "$FD"
+        bytes="$(wc -c < "$FD" | tr -d ' ')"
+        if [[ "$bytes" != "3145728" ]]; then
+          echo "unexpected marble UEFI FD size: $bytes (expected 3145728)" >&2
+          exit 1
+        fi
+        echo "marble platform firmware FD ready: $FD ($bytes bytes)"
+    - name: Preflight Marble UEFI and boot image assembly
+      run: |
+        set -euo pipefail
+        PRE="$RUNNER_TEMP/ios27-uefi-preflight"
+        rm -rf "$PRE"
+        mkdir -p "$PRE"
+        python3 - "$DEVICE" "$OUTPUT" "$PRE" <<'PY'
+        import pathlib, struct, sys
+        device, output, pre = map(pathlib.Path, sys.argv[1:4])
+        sys.path.insert(0, str(device / 'scripts'))
+        import build_pac_uefi as uefi
+        platform = device / 'firmware'
+        fd = platform / 'Mu-Silicium/Build/marblePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd'
+        if not fd.is_file() or fd.stat().st_size != 0x300000:
+            raise SystemExit(f'platform firmware FD missing or wrong size: {fd}')
+        binaries = uefi.build_applications(pre / 'firmware', platform, output / 'tree')
+        missing = [name for name in ('UniXNU.efi', 'MarbleBootstrap.efi', 'DarwinBoot.efi')
+                   if not (binaries / name).is_file()]
+        if missing:
+            raise SystemExit('missing UEFI binaries: ' + ', '.join(missing))
+        body = (b''.join(struct.pack('<16sII', name.encode(), len(data), 0) + data + bytes(-len(data) % 16)
+                         for name, data in (('loader.efi', b'preflight'), ('root.stage', b'1'), ('volume.img', b'7386601950656f63')))
+                + bytes(24))
+        payload = struct.pack('<II', 0x50554e58, len(body)) + body
+        image = uefi.pack_boot_image(pre, platform, payload, 'preflight_boot.img')
+        if not image.is_file() or image.stat().st_size <= 0:
+            raise SystemExit('preflight boot image was not written')
+        print('preflight OK:', image, image.stat().st_size)
+        PY
+
     - name: Prepare optional private device inputs
       env:
         IOS27_PRIVATE_INPUTS_URL: ${{ secrets.IOS27_PRIVATE_INPUTS_URL }}
