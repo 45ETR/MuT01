@@ -1,0 +1,185 @@
+name: Build marble iOS 27.2
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: Repository containing the build branch
+        required: true
+        default: FoXLinne/UniXNU_marble
+        type: string
+      source_ref:
+        description: Branch or commit to build
+        required: true
+        default: port/ios27.2-marble
+        type: string
+      build_mode:
+        description: Full boot image needs private inputs; kernel_only stops after GPU userspace
+        required: true
+        default: full_image
+        type: choice
+        options: [full_image, kernel_only]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: marble-ios27-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 360
+    env:
+      DEVICE: ${{ github.workspace }}/work/UniXNU-marble
+      OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble/ios27_24B119
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.source_repository }}
+          ref: ${{ inputs.source_ref }}
+          path: work/UniXNU-marble
+          fetch-depth: 1
+          token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
+
+      - name: Check macOS SDK and AEA support
+        run: |
+          set -euo pipefail
+          test -x /usr/bin/aea || { echo 'macOS /usr/bin/aea is required.' >&2; exit 1; }
+          xcrun --sdk macosx --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-path
+          python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          brew install llvm lld blacktop/tap/ipsw dtc mtools lzfse meson ninja cmake make pkg-config rustup
+          if [[ ! -e /opt/homebrew/opt/llvm ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix llvm)" /opt/homebrew/opt/llvm; fi
+          if [[ ! -e /opt/homebrew/opt/lld ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix lld)" /opt/homebrew/opt/lld; fi
+          echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          rustup-init -y --no-modify-path --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install pinned language dependencies
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/ios27-venv"
+          echo "$RUNNER_TEMP/ios27-venv/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/ios27-venv/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/ios27-venv/bin/python" -m pip install -r "$DEVICE/ios27/source/scripts/requirements-adreno-compiler.txt"
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src
+          rustup target add aarch64-apple-ios --toolchain 1.98.0
+
+      # For full_image set repo secrets IOS27_PRIVATE_INPUTS_URL and
+      # IOS27_PRIVATE_INPUTS_TOKEN (optional). The private tar.gz must contain
+      # data/Data.rdisk, data/seed.json, firmware/dsp.bin, identity.adt.
+      # The private input bundle is never uploaded as an Actions artifact.
+      - name: Download private device inputs
+        if: ${{ inputs.build_mode == 'full_image' }}
+        env:
+          IOS27_PRIVATE_INPUTS_URL: ${{ secrets.IOS27_PRIVATE_INPUTS_URL }}
+          IOS27_PRIVATE_INPUTS_TOKEN: ${{ secrets.IOS27_PRIVATE_INPUTS_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$IOS27_PRIVATE_INPUTS_URL" || { echo 'Set IOS27_PRIVATE_INPUTS_URL.' >&2; exit 1; }
+          archive="$RUNNER_TEMP/ios27-private-inputs.tar.gz"
+          if [[ -n "$IOS27_PRIVATE_INPUTS_TOKEN" ]]; then
+            curl --fail --location --retry 4 --retry-all-errors -H "Authorization: Bearer $IOS27_PRIVATE_INPUTS_TOKEN" "$IOS27_PRIVATE_INPUTS_URL" -o "$archive"
+          else
+            curl --fail --location --retry 4 --retry-all-errors "$IOS27_PRIVATE_INPUTS_URL" -o "$archive"
+          fi
+          python3 - "$archive" "$RUNNER_TEMP/ios27-private-inputs" <<'PY'
+          import pathlib, sys, tarfile
+          archive, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
+          root.mkdir(parents=True, exist_ok=True)
+          with tarfile.open(archive, 'r:gz') as bundle:
+              members = bundle.getmembers()
+              for item in members:
+                  if not (root / item.name).resolve().is_relative_to(root) or not (item.isfile() or item.isdir()):
+                      raise SystemExit(f'Unsafe bundle member: {item.name}')
+              bundle.extractall(root, members=members)
+          required = ('data/Data.rdisk', 'data/seed.json', 'firmware/dsp.bin', 'identity.adt')
+          missing = [name for name in required if not (root / name).is_file()]
+          if missing: raise SystemExit('Missing inputs: ' + ', '.join(missing))
+          PY
+
+      - name: Fetch pinned IPSW assets and decrypt 24B119 images
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUTPUT"
+          python3 "$DEVICE/scripts/ios27_migration.py" fetch --output "$OUTPUT"
+          python3 "$DEVICE/scripts/ios27_migration.py" assets --output "$OUTPUT"
+
+      - name: Build kernel and strict 24B119 prelink
+        run: |
+          set -euo pipefail
+          python3 "$DEVICE/scripts/ios27_migration.py" kernel --output "$OUTPUT"
+          python3 "$DEVICE/scripts/ios27_migration.py" prelink --output "$OUTPUT"
+
+      - name: Build iOS 27 GPU userspace
+        run: python3 "$DEVICE/scripts/build_ios27_gpu_userspace.py" all --root "$OUTPUT"
+
+      - name: Build runtime and package boot image
+        if: ${{ inputs.build_mode == 'full_image' }}
+        run: |
+          set -euo pipefail
+          WIFI="$RUNNER_TEMP/ios27-wifi-firmware"
+          PRIVATE="$RUNNER_TEMP/ios27-private-inputs"
+          mkdir -p "$WIFI"
+          python3 - "$DEVICE/profiles/wifi-wcn6855-hw21.json" "$WIFI" <<'PY'
+          import hashlib, json, pathlib, sys, urllib.request
+          profile, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          for item in json.loads(profile.read_text())['files']:
+              url = item['url'].replace('https://github.com/', 'https://raw.githubusercontent.com/').replace('/blob/', '/')
+              path = out / item['name']
+              with urllib.request.urlopen(url, timeout=120) as response, path.open('wb') as target:
+                  while chunk := response.read(1024 * 1024): target.write(chunk)
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              if digest != item['sha256']: raise SystemExit(f'{item["name"]} SHA-256 mismatch: {digest}')
+          PY
+          eval "$(python3 - "$DEVICE/records/ios27-24B119/system-images.json" "$RUNNER_TEMP" <<'PY'
+          import json, pathlib, plistlib, shlex, subprocess, sys
+          record, temp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          images = json.loads(record.read_text())['images']
+          specs = [('OS','os-mount.plist','System/Library/CoreServices/SystemVersion.plist','IOS27_OS_ROOT'),('Cryptex1,SystemOS','cryptex-mount.plist','System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e','IOS27_CRYPTEX_ROOT')]
+          for key, plist_name, marker, var in specs:
+              plist_path = temp / plist_name
+              with plist_path.open('wb') as stream:
+                  subprocess.run(['/usr/bin/hdiutil','attach','-readonly','-nobrowse','-noautoopen','-plist',images[key]['path']],stdout=stream,check=True)
+              info = plistlib.loads(plist_path.read_bytes())
+              matches = [str(pathlib.Path(e['mount-point']).resolve()) for e in info.get('system-entities',[]) if e.get('mount-point') and (pathlib.Path(e['mount-point']) / marker).is_file()]
+              if len(matches) != 1: raise SystemExit(f'Expected one {key} volume containing {marker}; found {matches}')
+              print(f'{var}={shlex.quote(matches[0])}')
+          PY
+          )"
+          trap 'hdiutil detach "$IOS27_OS_ROOT" -quiet || true; hdiutil detach "$IOS27_CRYPTEX_ROOT" -quiet || true' EXIT
+          python3 "$DEVICE/scripts/build_ios27_runtime.py" --os-root "$IOS27_OS_ROOT" --cryptex-root "$IOS27_CRYPTEX_ROOT" --output "$OUTPUT/runtime" --gpu-addon "$OUTPUT/gpu/metal.gpuaddon"
+          python3 "$DEVICE/scripts/assemble_ios27_runtime.py" --root "$OUTPUT" --runtime "$OUTPUT/runtime" --output "$OUTPUT/runtime-payload" --wifi-firmware "$WIFI"
+          python3 "$DEVICE/scripts/pack_ios27.py" --root "$OUTPUT" --output "$OUTPUT/candidate" --runtime "$OUTPUT/runtime-payload" --addon "$OUTPUT/runtime-payload/runtime.gpuaddon" --owner-trust-cache "$OUTPUT/runtime-payload/owner.trustcache" --data-seed "$PRIVATE/data/Data.rdisk" --dsp "$PRIVATE/firmware/dsp.bin" --identity-from-adt "$PRIVATE/identity.adt"
+          mkdir -p "$RUNNER_TEMP/ios27-export"
+          cp "$OUTPUT/candidate/marble_ios27_temporary_boot.img" "$RUNNER_TEMP/ios27-export/"
+          cp "$OUTPUT/candidate/candidate.json" "$OUTPUT/kernel.fileset.json" "$RUNNER_TEMP/ios27-export/"
+          shasum -a 256 "$RUNNER_TEMP/ios27-export"/* > "$RUNNER_TEMP/ios27-export/SHA256SUMS"
+
+      - name: Stage kernel outputs
+        if: ${{ inputs.build_mode == 'kernel_only' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ios27-export"
+          cp "$OUTPUT/kernel.native.macho" "$OUTPUT/kernel.fileset.macho" "$OUTPUT/kernel.fileset.json" "$RUNNER_TEMP/ios27-export/"
+          shasum -a 256 "$RUNNER_TEMP/ios27-export"/* > "$RUNNER_TEMP/ios27-export/SHA256SUMS"
+
+      - name: Upload build outputs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: marble-ios27-${{ inputs.build_mode }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/ios27-export/
+          if-no-files-found: warn
+          retention-days: 7
