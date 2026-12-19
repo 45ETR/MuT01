@@ -248,6 +248,31 @@ jobs:
           exit 1
         fi
         tail -n 20 "$OUTPUT/wifi-userspace-fetch.log"
+    - name: Prepare Marble UEFI firmware host tools
+      run: |
+        set -euo pipefail
+        TOOLS="$GITHUB_WORKSPACE/tools/marble-build"
+        mkdir -p "$TOOLS/bin"
+        ln -sfn "$RUNNER_TEMP/ios27-venv" "$TOOLS/venv"
+        LLVM="$(brew --prefix llvm)/bin"
+        LLD="$(brew --prefix lld)/bin"
+        for tool in clang llvm-ar llvm-lib llvm-objcopy llvm-nm llvm-rc llvm-strip llvm-objdump lld-link ld.lld; do
+          if [[ -x "$LLVM/$tool" ]]; then
+            ln -sfn "$LLVM/$tool" "$TOOLS/bin/$tool"
+          elif [[ -x "$LLD/$tool" ]]; then
+            ln -sfn "$LLD/$tool" "$TOOLS/bin/$tool"
+          else
+            echo "missing LLVM tool: $tool" >&2
+            exit 1
+          fi
+        done
+        "$RUNNER_TEMP/ios27-venv/bin/python" -m pip install --disable-pip-version-check -r "$DEVICE/firmware/source/pip-requirements.txt"
+        python3 "$DEVICE/scripts/prepare_firmware.py"
+        EDK="$DEVICE/firmware/Mu-Silicium/Mu_Basecore"
+        export PYTHON_COMMAND="$RUNNER_TEMP/ios27-venv/bin/python"
+        make -C "$EDK/BaseTools/Source/C" -j4
+        test -x "$EDK/BaseTools/Source/C/bin/GenFw"
+        ls "$TOOLS/bin"
     - name: Prepare optional private device inputs
       env:
         IOS27_PRIVATE_INPUTS_URL: ${{ secrets.IOS27_PRIVATE_INPUTS_URL }}
