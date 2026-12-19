@@ -1,0 +1,383 @@
+name: Publish marble iOS 27.2 install windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: Repository containing the build branch
+        required: true
+        default: FoXLinne/UniXNU_marble
+        type: string
+      source_ref:
+        description: Branch or commit to build
+        required: true
+        default: port/ios27.2-marble
+        type: string
+      build_run_id:
+        description: Optional existing Build marble iOS 27.2 run id with kernel + full_image artifacts
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: marble-ios27-install-windows
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: xcode-27
+    timeout-minutes: 240
+    env:
+      DEVICE: ${{ github.workspace }}/work/UniXNU
+      OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble/ios27_24B119
+      BUILD_RUN_ID: ${{ inputs.build_run_id }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.source_repository }}
+          ref: ${{ inputs.source_ref }}
+          path: work/UniXNU
+          fetch-depth: 1
+          token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
+
+      - name: Check macOS AEA support
+        run: |
+          set -euo pipefail
+          test -x /usr/bin/aea || { echo 'macOS /usr/bin/aea is required.' >&2; exit 1; }
+          python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+
+      - name: Install IPSW tools
+        run: |
+          set -euo pipefail
+          brew install blacktop/tap/ipsw lzfse
+
+      - name: Fetch marble ADSP firmware
+        run: |
+          set -euo pipefail
+          FIRMWARE="$DEVICE/.cache/firmware/marble"
+          SOURCE_ROOT="$RUNNER_TEMP/marble-adsp-source"
+          mkdir -p "$SOURCE_ROOT" "$FIRMWARE"
+          commit="eb8f66daf42b856e5e1845848e2b42ea4eea2cdb"
+          base="https://raw.githubusercontent.com/iLtanaka/firmware-xiaomi-marble/$commit/marble"
+          curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.mdt" -o "$SOURCE_ROOT/adsp2.mdt"
+          for number in {0..24}; do
+            index="$(printf '%02d' "$number")"
+            curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.b$index" -o "$SOURCE_ROOT/adsp2.b$index"
+          done
+          curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.b26" -o "$SOURCE_ROOT/adsp2.b26"
+          python3 - "$SOURCE_ROOT" "$FIRMWARE/adsp2.mbn" <<'PY'
+          import pathlib, struct, sys
+          source, output = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          metadata = (source / 'adsp2.mdt').read_bytes()
+          if len(metadata) < 52 or metadata[:6] != b'\x7fELF\x01\x01':
+              raise SystemExit('Expected little-endian ELF32 adsp2.mdt')
+          offset = struct.unpack_from('<I', metadata, 28)[0]
+          stride, count = struct.unpack_from('<HH', metadata, 42)
+          if stride != 32 or not 0 < count <= 64 or offset + stride * count > len(metadata):
+              raise SystemExit('Invalid ADSP MDT program headers')
+          segments = []
+          for index in range(count):
+              header = struct.unpack_from('<8I', metadata, offset + stride * index)
+              start, size = header[1], header[4]
+              if not size:
+                  continue
+              data = (source / f'adsp2.b{index:02d}').read_bytes()
+              if len(data) != size or start + size > 0x3100000:
+                  raise SystemExit(f'adsp2.b{index:02d} differs from MDT geometry')
+              segments.append((start, data))
+          if not segments:
+              raise SystemExit('No non-empty ADSP segments found')
+          image = bytearray(max(start + len(data) for start, data in segments))
+          for start, data in segments:
+              image[start:start + len(data)] = data
+          if image[:offset + stride * count] != metadata[:offset + stride * count]:
+              raise SystemExit('adsp2.b00 does not match the MDT headers')
+          output.parent.mkdir(parents=True, exist_ok=True)
+          output.write_bytes(image)
+          print(f'{output}: {len(image)} bytes')
+          PY
+          test -s "$FIRMWARE/adsp2.mbn"
+
+      - name: Generate empty 64 GiB Data seed
+        run: |
+          set -euo pipefail
+          ASSETS="$RUNNER_TEMP/ios27-device-assets"
+          mkdir -p "$ASSETS"
+          python3 - "$DEVICE" "$ASSETS" "$RUNNER_TEMP/ios27-empty-data" <<'PY'
+          import hashlib, json, pathlib, shutil, struct, subprocess, sys, uuid
+          device, out_dir, scratch = map(pathlib.Path, sys.argv[1:4])
+          out_dir.mkdir(parents=True, exist_ok=True)
+          shutil.rmtree(scratch, ignore_errors=True)
+          scratch.mkdir(parents=True, exist_ok=True)
+          profile = json.loads((device / 'profiles/marble-storage-24B119.json').read_text())
+          forced_uuid = profile['data_volume_uuid'].upper()
+          target_bytes = int(profile['data_logical_bytes'])
+          root = scratch / 'root'
+          for rel in ('private/var/mobile/Library/Preferences', 'private/var/mobile/tmp',
+                      'private/var/tmp', 'private/var/run', 'private/var/keybags',
+                      'private/var/containers/Bundle', 'private/var/containers/Data/System',
+                      'private/var/containers/Shared/SystemGroup', 'private/var/containers/Temp'):
+              (root / rel).mkdir(parents=True, exist_ok=True)
+          source = (device / 'scripts/mkapfs.py').read_text()
+          old_uuid = ('    def uuid(self, what):\n'
+                      '        return hashlib.sha256((self.seed + what).encode()).digest()[:16]\n')
+          replacement = ('    def uuid(self, what):\n'
+                         "        if what == 'volume 0':\n"
+                         f"            return bytes.fromhex('{forced_uuid.replace('-', '').lower()}')\n"
+                         '        return hashlib.sha256((self.seed + what).encode()).digest()[:16]\n')
+          if source.count(old_uuid) != 1:
+              raise SystemExit('mkapfs uuid helper changed; cannot pin the Data volume UUID')
+          mk_path = scratch / 'mkapfs-seed.py'
+          mk_path.write_text(source.replace(old_uuid, replacement, 1))
+          raw = scratch / 'empty.apfs'
+          target_blocks = target_bytes // 4096
+          slack = target_blocks - 29528
+          for _ in range(8):
+              raw.unlink(missing_ok=True)
+              subprocess.run([sys.executable, str(mk_path), '--slack', str(slack),
+                              '-o', str(raw), f'Data={root}'], check=True)
+              blocks = raw.stat().st_size // 4096
+              if blocks == target_blocks:
+                  break
+              slack += target_blocks - blocks
+          if raw.stat().st_size != target_bytes:
+              raise SystemExit(f'empty APFS container differs: {raw.stat().st_size} bytes')
+          sys.path.insert(0, str(device / 'ios27/sources/DarwinBoot/Test'))
+          import packed_ramdisk
+          seed = out_dir / 'Data.rdisk'
+          packed_ramdisk.pack(raw, seed)
+          raw.unlink(missing_ok=True)
+          logical, extents = packed_ramdisk.regions(seed.read_bytes())
+          volume_uuid = None
+          for offset, view in extents:
+              data = bytes(view)
+              for at in range(0, len(data) - 4096 + 1, 4096):
+                  block = data[at:at + 4096]
+                  if block[32:36] == b'APSB' and struct.unpack_from('<I', block, 36)[0] == 0:
+                      volume_uuid = str(uuid.UUID(bytes=bytes(block[0xf0:0x100]))).upper()
+                      break
+              if volume_uuid:
+                  break
+          if volume_uuid != forced_uuid:
+              raise SystemExit(f'empty Data seed UUID differs: {volume_uuid} != {forced_uuid}')
+          metadata = dict(format='DBRDISK1', logical_bytes=logical,
+                          encoded_bytes=seed.stat().st_size, resident_bytes=0,
+                          first_install=True, source_build='24B119',
+                          volume_uuid=volume_uuid,
+                          sha256=hashlib.sha256(seed.read_bytes()).hexdigest())
+          (out_dir / 'seed.json').write_text(json.dumps(metadata, indent=2) + '\n')
+          print(f'generated empty Data seed: {seed} uuid={volume_uuid} bytes={seed.stat().st_size}')
+          PY
+
+      - name: Download existing build artifacts
+        if: ${{ inputs.build_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 - "$BUILD_RUN_ID" "$RUNNER_TEMP/ios27-reuse" <<'PY'
+          import json, os, pathlib, subprocess, sys
+          run, target = sys.argv[1], pathlib.Path(sys.argv[2])
+          repo = os.environ['GH_REPO']
+          raw = subprocess.check_output(['gh', 'api', f'repos/{repo}/actions/runs/{run}/artifacts'], text=True)
+          artifacts = json.loads(raw)['artifacts']
+          def pick(prefix, exact=None, fallback_prefix=False):
+              if exact:
+                  for item in artifacts:
+                      if item['name'] == exact:
+                          return item
+              if fallback_prefix:
+                  hits = [item for item in artifacts if item['name'].startswith(prefix) and item['name'].endswith('-' + run)]
+                  if len(hits) == 1:
+                      return hits[0]
+              raise SystemExit(f'missing artifact {exact or prefix} in run {run}; available: {[a["name"] for a in artifacts]}')
+          kernel = pick('marble-ios27-kernel', f'marble-ios27-kernel-{run}', fallback_prefix=True)
+          image = pick('marble-ios27-full_image', f'marble-ios27-full_image-{run}')
+          for name, folder in ((kernel['name'], target / 'kernel'), (image['name'], target / 'image')):
+              folder.mkdir(parents=True, exist_ok=True)
+              subprocess.run(['gh', 'run', 'download', run, '-R', repo, '-n', name, '-D', str(folder)], check=True)
+              print('downloaded', name, '->', folder, flush=True)
+          PY
+
+      - name: Fetch and decrypt 24B119 OS and SystemOS images
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUTPUT"
+          python3 "$DEVICE/scripts/ios27_migration.py" assets --output "$OUTPUT"
+          test -s "$DEVICE/records/ios27-24B119/system-images.json"
+
+      - name: Build KernelSeed and root manifest from existing artifacts
+        if: ${{ inputs.build_run_id != '' }}
+        run: |
+          set -euo pipefail
+          python3 - "$DEVICE" "$RUNNER_TEMP" <<'PY'
+          import hashlib, json, pathlib, shutil, struct, sys, zlib
+          device, temp = map(pathlib.Path, sys.argv[1:3])
+          assets, reuse = temp / 'ios27-device-assets', temp / 'ios27-reuse'
+          assets.mkdir(parents=True, exist_ok=True)
+          def find_one(root, name):
+              hits = [p for p in root.rglob(name) if p.is_file()]
+              if len(hits) != 1:
+                  raise SystemExit(f'expected one {name} under {root}, found {len(hits)}')
+              return hits[0]
+          def sha(path):
+              return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+          kernel = find_one(reuse / 'kernel', 'kernel.fileset.macho')
+          candidate_path = find_one(reuse / 'image', 'candidate.json')
+          image = find_one(reuse / 'image', 'marble_ios27_temporary_boot.img')
+          candidate = json.loads(candidate_path.read_text())
+          if sha(kernel) != candidate.get('kernel_sha256'):
+              raise SystemExit('kernel artifact differs from candidate kernel_sha256')
+          if sha(image) != candidate.get('image_sha256'):
+              raise SystemExit('image artifact differs from candidate image_sha256')
+          dsp = device / '.cache/firmware/marble/adsp2.mbn'
+          if candidate.get('dsp_sha256') and sha(dsp) != candidate['dsp_sha256']:
+              raise SystemExit('local adsp2.mbn differs from candidate dsp_sha256')
+          seed_meta = json.loads((assets / 'seed.json').read_text())
+          if (seed_meta['volume_uuid'].upper() != candidate['data_uuid'].upper() or
+                  seed_meta['logical_bytes'] != candidate['data_logical_bytes']):
+              raise SystemExit('local Data seed identity differs from candidate')
+          arguments = candidate.get('boot_args')
+          if not arguments:
+              raise SystemExit('candidate.json lacks boot_args; cannot rebuild KernelSeed')
+          data = bytearray(kernel.read_bytes())
+          data += bytes(-len(data) % 4096)
+          offset = len(data)
+          firmware = zlib.compress(dsp.read_bytes(), 9)
+          data += firmware
+          data += bytes(-len(data) % 4096)
+          mailbox = bytearray(1 << 20)
+          struct.pack_into('<8sII', mailbox, 0, b'ROOTLOG1', 1, 0)
+          struct.pack_into('<Q', mailbox, 56, seed_meta['logical_bytes'])
+          mailbox[64:101] = seed_meta['volume_uuid'].upper().encode() + b'\0'
+          struct.pack_into('<QQQ', mailbox, 104, offset, len(firmware), dsp.stat().st_size)
+          encoded = arguments.encode()
+          if len(encoded) >= 1000:
+              raise SystemExit('boot arguments exceed mailbox capacity')
+          mailbox[128:128 + len(encoded)] = encoded
+          data += mailbox
+          ks_path = assets / 'KernelSeed.bin'
+          ks_path.write_bytes(data)
+          record = json.loads((device / 'records/ios27-24B119/system-images.json').read_text())['images']
+          images = []
+          for name, key in (('OS', 'OS'), ('SystemOS', 'Cryptex1,SystemOS')):
+              item = record[key]
+              source = pathlib.Path(item['path'])
+              if source.stat().st_size != item['bytes']:
+                  raise SystemExit(f'{name} local image size differs from record')
+              images.append(dict(name=name, source=source.name, format='raw',
+                                 raw_bytes=item['bytes'], sha256=item['sha256']))
+          images.append(dict(name='KernelSeed', source='KernelSeed.bin', format='raw',
+                             raw_bytes=len(data), sha256=sha(ks_path)))
+          header = bytearray(4096)
+          struct.pack_into('<8sII', header, 0, b'SHNGROOT', 1, len(images))
+          cursor = 1 << 20
+          for index, image_item in enumerate(images):
+              name = image_item['name'].encode()
+              if not name or len(name) > 31 or image_item['raw_bytes'] % 4096:
+                  raise SystemExit('invalid storage window: ' + image_item['name'])
+              image_item['offset'] = cursor
+              at = 24 + index * 128
+              header[at:at + len(name)] = name
+              struct.pack_into('<QQII', header, at + 32, cursor, image_item['raw_bytes'], 512, 1)
+              header[at + 56:at + 88] = bytes.fromhex(image_item['sha256'])
+              cursor = (cursor + image_item['raw_bytes'] + (1 << 20) - 1) & -(1 << 20)
+          struct.pack_into('<Q', header, 16, cursor)
+          header[4064:] = hashlib.sha256(header[:4064]).digest()
+          (assets / 'root_manifest.bin').write_bytes(header)
+          (assets / 'storage_images.json').write_text(json.dumps(images, indent=2) + '\n')
+          shutil.copy2(candidate_path, assets / 'candidate.json')
+          shutil.copy2(image, assets / 'marble_ios27_temporary_boot.img')
+          print('KernelSeed.bin', ks_path.stat().st_size, 'root_manifest windows', len(images))
+          print(json.dumps(images, indent=2))
+          PY
+
+      - name: Publish install windows and device assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="marble-ios27-24B119-install-windows"
+          python3 - "$DEVICE/records/ios27-24B119/system-images.json" "$TAG" "$RUNNER_TEMP" <<'PY'
+          import json, os, pathlib, subprocess, sys, time
+          record, tag, temp = pathlib.Path(sys.argv[1]), sys.argv[2], pathlib.Path(sys.argv[3])
+          repo = os.environ['GH_REPO']
+
+          def gh(*args, check=True):
+              return subprocess.run(['gh', '-R', repo, *args], check=check, text=True,
+                                    capture_output=True)
+
+          view = gh('release', 'view', tag, check=False)
+          if view.returncode:
+              gh('release', 'create', tag,
+                 '--title', 'marble iOS 27.2 24B119 install windows',
+                 '--notes', 'Rolling assets for installing the 24B119 OS/SystemOS windows on a marble phone. '
+                            'Large decrypted DMGs are split under 2 GiB; reassemble with: '
+                            'cat <name>.part-* > <name> and verify with install-windows.sha256.',
+                 '--prerelease', '--latest=false')
+          assets = json.loads(gh('release', 'view', tag, '--json', 'assets').stdout or '{}').get('assets', [])
+          existing = {item['name']: item['size'] for item in assets}
+
+          def upload(path):
+              path = pathlib.Path(path)
+              for attempt in range(3):
+                  result = gh('release', 'upload', tag, str(path), '--clobber', check=False)
+                  if result.returncode == 0:
+                      print('uploaded', path.name, path.stat().st_size, flush=True)
+                      return
+                  print('upload failed for', path.name, 'attempt', attempt + 1, result.stderr[-1500:], flush=True)
+                  time.sleep(5)
+              raise SystemExit('could not upload ' + path.name)
+
+          images = json.loads(record.read_text())['images']
+          chunk = 1800 * 1024 * 1024
+          part_dir = temp / 'ios27-release-parts'
+          part_dir.mkdir(parents=True, exist_ok=True)
+          manifest = []
+          for key in ('OS', 'Cryptex1,SystemOS'):
+              item = images[key]
+              source = pathlib.Path(item['path'])
+              size = source.stat().st_size
+              if size != item['bytes']:
+                  raise SystemExit('source size differs from record: ' + str(source))
+              manifest.append(f"{item['sha256']}  {source.name}")
+              count = (size + chunk - 1) // chunk
+              for index in range(count):
+                  part = part_dir / f'{source.name}.part-{index:02d}'
+                  need = min(chunk, size - index * chunk)
+                  if existing.get(part.name) == need:
+                      print('release already has', part.name, need, flush=True)
+                      continue
+                  with source.open('rb') as reader, part.open('wb') as writer:
+                      reader.seek(index * chunk)
+                      remaining = need
+                      while remaining:
+                          data = reader.read(min(8 << 20, remaining))
+                          if not data:
+                              raise SystemExit('short read from ' + str(source))
+                          writer.write(data)
+                          remaining -= len(data)
+                  upload(part)
+                  part.unlink(missing_ok=True)
+          manifest_path = part_dir / 'install-windows.sha256'
+          manifest_path.write_text('\n'.join(manifest) + '\n')
+          small = {}
+          device_assets = temp / 'ios27-device-assets'
+          if device_assets.is_dir():
+              for path in sorted(device_assets.rglob('*')):
+                  if path.is_file():
+                      small[path.name] = path
+          small['install-windows.sha256'] = manifest_path
+          for name, path in small.items():
+              upload(path)
+          print('Release:', tag, 'assets:', len(existing))
+          PY
