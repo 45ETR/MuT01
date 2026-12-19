@@ -176,6 +176,24 @@ jobs:
           cp "$OUTPUT/kernel.native.macho" "$OUTPUT/kernel.fileset.macho" "$OUTPUT/kernel.fileset.json" "$RUNNER_TEMP/ios27-export/"
           shasum -a 256 "$RUNNER_TEMP/ios27-export"/* > "$RUNNER_TEMP/ios27-export/SHA256SUMS"
 
+      - name: Collect build diagnostics
+        if: ${{ failure() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ios27-export/diagnostics"
+          if [[ -d "$OUTPUT/logs" ]]; then
+            for log in "$OUTPUT"/logs/*.log; do
+              [[ -f "$log" ]] || continue
+              cp "$log" "$RUNNER_TEMP/ios27-export/diagnostics/"
+              case "$(basename "$log")" in
+                kernel-*.log)
+                  echo "===== $log (last 120 lines) ====="
+                  tail -n 120 "$log"
+                  ;;
+              esac
+            done
+          fi
       - name: Upload build outputs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
