@@ -123,6 +123,9 @@ jobs:
           python3 "$DEVICE/scripts/ios27_migration.py" assets --output "$OUTPUT"
 
       - name: Build kernel and strict 24B119 prelink
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           python3 "$DEVICE/scripts/ios27_migration.py" kernel --output "$OUTPUT"
@@ -226,14 +229,9 @@ jobs:
               cp "$family_root"/obj/*.compile.log "$destination/compile-logs/"
             fi
           done
-          for file in \
-            "$DEVICE/records/ios27-24B119/drivers.json" \
-            "$DEVICE/records/ios27-24B119/drivers.md" \
-            "$OUTPUT/driver-environment.json"; do
-            if [[ -f "$file" ]]; then
-              cp "$file" "$RUNNER_TEMP/ios27-export/diagnostics/"
-            fi
-          done
+          if [[ -f "$OUTPUT/driver-environment.json" ]]; then
+            cp "$OUTPUT/driver-environment.json" "$RUNNER_TEMP/ios27-export/diagnostics/"
+          fi
       - name: Upload build outputs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
