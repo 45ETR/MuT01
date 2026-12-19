@@ -14,18 +14,22 @@ on:
         type: string
       build_run_id:
         description: Run id whose kernel and gpu artifacts are reused
-        required: true
+        required: false
+        default: ''
         type: string
       publish_install_windows:
         description: Publish decrypted OS/SystemOS install windows to the rolling GitHub Release
         required: true
-        default: true
-        type: boolean
+        default: 'true'
+        type: choice
+        options:
+        - 'true'
+        - 'false'
 permissions:
   contents: write
   actions: read
 concurrency:
-  group: marble-ios27-package-from-${{ inputs.build_run_id }}
+  group: marble-ios27-package-from-run
   cancel-in-progress: false
 jobs:
   package:
@@ -88,6 +92,7 @@ jobs:
         GH_REPO: ${{ github.repository }}
       run: |
         set -euo pipefail
+        test -n "${{ inputs.build_run_id }}" || { echo 'build_run_id is required' >&2; exit 1; }
         python3 - "${{ inputs.build_run_id }}" "$RUNNER_TEMP/ios27-reuse" <<'PY'
         import json, os, pathlib, subprocess, sys
         run, target = sys.argv[1].strip(), pathlib.Path(sys.argv[2])
@@ -410,7 +415,7 @@ jobs:
           shasum -a 256 marble_ios27_temporary_boot.img candidate.json kernel.fileset.json device-assets/* > SHA256SUMS
         )
     - name: Publish install windows to GitHub Release
-      if: ${{ inputs.publish_install_windows }}
+      if: ${{ inputs.publish_install_windows == 'true' }}
       env:
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
