@@ -192,9 +192,9 @@ jobs:
               [[ -f "$log" ]] || continue
               cp "$log" "$RUNNER_TEMP/ios27-export/diagnostics/"
               case "$(basename "$log")" in
-                kernel-*.log)
-                  echo "===== $log (last 120 lines) ====="
-                  tail -n 120 "$log"
+                drivers.log|kernel-*.log)
+                  echo "===== $log (last 180 lines) ====="
+                  tail -n 180 "$log"
                   ;;
               esac
             done
@@ -214,6 +214,26 @@ jobs:
             fi
           done
 
+          for family in marble-boot marble-storage marble-gpu; do
+            family_root="$OUTPUT/$family"
+            destination="$RUNNER_TEMP/ios27-export/diagnostics/driver-reports/$family"
+            if [[ -f "$family_root/build-report.json" ]]; then
+              mkdir -p "$destination"
+              cp "$family_root/build-report.json" "$destination/"
+            fi
+            if [[ -d "$family_root/obj" ]] && compgen -G "$family_root/obj/*.compile.log" > /dev/null; then
+              mkdir -p "$destination/compile-logs"
+              cp "$family_root"/obj/*.compile.log "$destination/compile-logs/"
+            fi
+          done
+          for file in \
+            "$DEVICE/records/ios27-24B119/drivers.json" \
+            "$DEVICE/records/ios27-24B119/drivers.md" \
+            "$OUTPUT/driver-environment.json"; do
+            if [[ -f "$file" ]]; then
+              cp "$file" "$RUNNER_TEMP/ios27-export/diagnostics/"
+            fi
+          done
       - name: Upload build outputs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
