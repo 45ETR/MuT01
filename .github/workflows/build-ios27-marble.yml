@@ -29,10 +29,11 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 360
     env:
       DEVICE: ${{ github.workspace }}/work/UniXNU-marble
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble/ios27_24B119
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
@@ -50,8 +51,12 @@ jobs:
         run: |
           set -euo pipefail
           test -x /usr/bin/aea || { echo 'macOS /usr/bin/aea is required.' >&2; exit 1; }
+          xcodebuild -version
           xcrun --sdk macosx --show-sdk-path
           xcrun --sdk iphoneos --show-sdk-path
+          sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "iPhoneOS SDK: $sdk_version"
+          [[ "$sdk_version" == "27.2" ]] || { echo "Xcode 27.2 iPhoneOS SDK required; found $sdk_version." >&2; exit 1; }
           python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
 
       - name: Install build tools
