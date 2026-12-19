@@ -14,9 +14,9 @@ on:
         default: port/ios27.2-marble
         type: string
       build_mode:
-        description: Full boot image needs private inputs; kernel_only stops after GPU userspace
+        description: Runs kernel_only by default; full_image also needs private inputs
         required: true
-        default: full_image
+        default: kernel_only
         type: choice
         options: [full_image, kernel_only]
 
@@ -115,6 +115,55 @@ jobs:
           if missing: raise SystemExit('Missing inputs: ' + ', '.join(missing))
           PY
 
+      # Fetch marble ADSP segments from an immutable, device-specific source commit.
+      # Keep source files in RUNNER_TEMP; the kernel_only artifact stages only build outputs.
+      - name: Fetch and assemble marble ADSP firmware
+        run: |
+          set -euo pipefail
+          SOURCE_ROOT="$RUNNER_TEMP/marble-adsp-source"
+          mkdir -p "$SOURCE_ROOT"
+          commit="eb8f66daf42b856e5e1845848e2b42ea4eea2cdb"
+          base="https://raw.githubusercontent.com/iLtanaka/firmware-xiaomi-marble/$commit/marble"
+          curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.mdt" -o "$SOURCE_ROOT/adsp2.mdt"
+          for number in {0..24}; do
+            index="$(printf '%02d' "$number")"
+            curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.b$index" -o "$SOURCE_ROOT/adsp2.b$index"
+          done
+          curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.b26" -o "$SOURCE_ROOT/adsp2.b26"
+          target="$GITHUB_WORKSPACE/work/UniXNU/.cache/firmware/marble/adsp2.mbn"
+          python3 - "$SOURCE_ROOT" "$target" <<'PY'
+          import pathlib, struct, sys
+          source, output = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+          metadata = (source / 'adsp2.mdt').read_bytes()
+          if len(metadata) < 52 or metadata[:6] != b'\x7fELF\x01\x01':
+              raise SystemExit('Expected little-endian ELF32 adsp2.mdt')
+          offset = struct.unpack_from('<I', metadata, 28)[0]
+          stride, count = struct.unpack_from('<HH', metadata, 42)
+          if stride != 32 or not 0 < count <= 64 or offset + stride * count > len(metadata):
+              raise SystemExit('Invalid ADSP MDT program headers')
+          segments = []
+          for index in range(count):
+              header = struct.unpack_from('<8I', metadata, offset + stride * index)
+              start, size = header[1], header[4]
+              if not size:
+                  continue
+              data = (source / f'adsp2.b{index:02d}').read_bytes()
+              if len(data) != size or start + size > 0x3100000:
+                  raise SystemExit(f'adsp2.b{index:02d} differs from MDT geometry')
+              segments.append((start, data))
+          if not segments:
+              raise SystemExit('No non-empty ADSP segments found')
+          image = bytearray(max(start + len(data) for start, data in segments))
+          for start, data in segments:
+              image[start:start + len(data)] = data
+          if image[:offset + stride * count] != metadata[:offset + stride * count]:
+              raise SystemExit('adsp2.b00 does not match the MDT headers')
+          output.parent.mkdir(parents=True, exist_ok=True)
+          output.write_bytes(image)
+          print(f'{output}: {len(image)} bytes')
+          PY
+          test -s "$target"
+          shasum -a 256 "$target"
       - name: Fetch pinned IPSW assets and decrypt 24B119 images
         run: |
           set -euo pipefail
