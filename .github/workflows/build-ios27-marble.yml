@@ -251,13 +251,37 @@ jobs:
           test -s "$WIFI/objects/build-report.json"
           ls "$WIFI/objects"/*.o | wc -l
 
+      # Clean CI trees have no RELEASE compile records yet. On the first pass
+      # the driver builder therefore falls back to DEVELOPMENT records (which
+      # enable UBSAN and debug zalloc sites) and release() cannot generate the
+      # board export list before all-kpi.exp/justlto.o exist. That first pass
+      # intentionally stops at the RELEASE link after producing the RELEASE
+      # records and export inputs; the second pass rebuilds the driver archives
+      # against RELEASE records and links with the filtered export list.
       - name: Build kernel and strict 24B119 prelink
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          python3 "$DEVICE/scripts/ios27_migration.py" kernel --output "$OUTPUT"
+          RELEASE_OBJ="$OUTPUT/tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837"
+          kernel_done=0
+          if python3 "$DEVICE/scripts/ios27_migration.py" kernel --output "$OUTPUT" \
+              > "$OUTPUT/kernel-pass1.log" 2>&1; then
+            kernel_done=1
+          else
+            tail -n 40 "$OUTPUT/kernel-pass1.log" || true
+            if [[ ! -f "$OUTPUT/logs/kernel-release.log" || ! -f "$RELEASE_OBJ/all-kpi.exp" ]]; then
+              echo "Kernel pass 1 failed before RELEASE compilation completed." >&2
+              tail -n 160 "$OUTPUT/kernel-pass1.log" || true
+              [[ -f "$OUTPUT/logs/kernel-release.log" ]] && tail -n 120 "$OUTPUT/logs/kernel-release.log" || true
+              exit 1
+            fi
+            echo "Kernel pass 1 produced RELEASE compile records; rerunning with RELEASE records and filtered exports."
+          fi
+          if [[ "$kernel_done" -eq 0 ]]; then
+            python3 "$DEVICE/scripts/ios27_migration.py" kernel --output "$OUTPUT"
+          fi
           python3 "$DEVICE/scripts/ios27_migration.py" prelink --output "$OUTPUT"
 
       # Mesa/Turnip and the Metal bridge need host build tools that the
@@ -356,7 +380,7 @@ jobs:
           set -euo pipefail
           DIAG="$RUNNER_TEMP/ios27-export/diagnostics"
           mkdir -p "$DIAG"
-          for extra in "$OUTPUT/wifi-build.log" "$OUTPUT/kernel.native.json"; do
+          for extra in "$OUTPUT/wifi-build.log" "$OUTPUT/kernel-pass1.log" "$OUTPUT/kernel.native.json"; do
             [[ -f "$extra" ]] && cp "$extra" "$DIAG/"
           done
           if [[ -d "$OUTPUT/logs" ]]; then
