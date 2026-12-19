@@ -199,6 +199,21 @@ jobs:
               esac
             done
           fi
+          RECORD_ROOT="$OUTPUT/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837"
+          STATUS="$RUNNER_TEMP/ios27-export/diagnostics/bootstrap-record-status.txt"
+          mkdir -p "$(dirname "$STATUS")"
+          for rel in bsd/DEVELOPMENT/kern_exec.o.json iokit/DEVELOPMENT/IOPlatformExpert.cpo.json osfmk/DEVELOPMENT/startup.o.json; do
+            source="$RECORD_ROOT/$rel"
+            if [[ -f "$source" ]]; then
+              echo "FOUND $rel" | tee -a "$STATUS"
+              destination="$RUNNER_TEMP/ios27-export/diagnostics/compile-records/$rel"
+              mkdir -p "$(dirname "$destination")"
+              cp "$source" "$destination"
+            else
+              echo "MISSING $rel" | tee -a "$STATUS"
+            fi
+          done
+
       - name: Upload build outputs
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
