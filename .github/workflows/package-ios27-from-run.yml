@@ -1,4 +1,4 @@
-name: Package marble iOS 27.2 from existing artifacts (quiet kernel + UI geometry)
+name: Package marble iOS 27.2 from existing artifacts (quiet kernel + UI geometry + 20:9 canvas + icon metrics)
 on:
   workflow_dispatch:
     inputs:
@@ -344,6 +344,321 @@ jobs:
         grep -q '"large_format_phone" = false' "$DEVICE/profiles/os/ios-27.2-24B119/profile.toml"
         grep -q "'ios27'" "$DEVICE/scripts/build_ios27_runtime.py"
         echo 'UI geometry fix applied (upstream 86d84f33 status bar scale + compact island identity 2556)'
+    - name: Apply UI geometry-next fix (20:9 canvas + icon/label metrics)
+      run: |
+        set -euo pipefail
+        git -C "$DEVICE" apply --whitespace=nowarn <<'PATCH'
+        --- a/profiles/marble-display.toml
+        +++ b/profiles/marble-display.toml
+        @@ -7,12 +7,17 @@
+         # m16t_36_0d_0b_dsc_vid in the captured marble firmware device tree.
+         
+         [layout]
+        -# Apple mini display modes; scanout uses the marble panel dimensions.
+        +# The 20:9 panel needs a 20:9 render canvas. 1125x2500 is the 375pt mini
+        +# layout at 3x, so the 1080x2400 scanout is an exact 0.96 downscale on both
+        +# axes (1125 -> 1080 and 2500 -> 2400) instead of 0.96 x 0.985 (2.6% stretch).
+        +# This table only drives the generated header, the wallpaper folder name and
+        +# the corner radius; the mode/canvas size is requested with the /chosen
+        +# canvas-width/canvas-height keys written by scripts/pack_ios27.py.
+         logical_width = 375.0
+        -reference_height = 812.0
+        +reference_height = 833.3333333333334
+         home_screen = "D52"
+         standard_width_pixels = 1125
+        -standard_height_pixels = 2436
+        +standard_height_pixels = 2500
+         zoomed_width_pixels = 960
+         zoomed_height_pixels = 2079
+         zoomed_screen_category = 12
+        --- a/scripts/pack_ios27.py
+        +++ b/scripts/pack_ios27.py
+        @@ -263,6 +263,12 @@
+                 chosen[0][key] = apple_chosen[key]
+             geometry, layout = display_geometry(), display_layout()
+             chosen[0]['display-scale'] = struct.pack('<I', geometry['scale'])
+        +    # Logical render canvas for the IOMobileFramebuffer display nub
+        +    # (LegacyDisplayProbe.cpp forwards these /chosen keys).  make-marble-adt.py
+        +    # wrote the same pair for the iOS 18 phone canvas.  A 20:9 canvas
+        +    # (1125x2500) makes the 1080x2400 scanout a uniform 0.96 downscale.
+        +    chosen[0]['canvas-width'] = struct.pack('<I', layout['standard_width_pixels'])
+        +    chosen[0]['canvas-height'] = struct.pack('<I', layout['standard_height_pixels'])
+             chosen[0]['dot-pitch'] = struct.pack('<I', geometry['pixels_per_inch'])
+             chosen[0]['display-physical-size-mm'] = struct.pack('<II', geometry['width_mm'], geometry['height_mm'])
+             product['artwork-scale-factor'] = struct.pack('<I', geometry['scale'])
+        --- a/board.toml
+        +++ b/board.toml
+        @@ -56,7 +56,7 @@
+         "title" = "UniXNU"
+         "dram_size" = "0x400000000"
+         "panic_screen" = true
+        -"kernel_args" = ["-v", "serial=3", "keepsyms=1", "debug=0x14e", "msgbuf=4194304", "early_console=1", "-no_slto_panic", "cpus=8", "memory-outside=1", "smp=1", "armcpu-self-ipi=1", "armcpu-ipi-intid=1", "armcpu-redist-ipi=1", "marble-ufs=1", "marble-adreno=1", "fb-gpu=1", "fb-bgra=1", "sheng-gpu-addon=1", "diag=1", "marble-display-flip=1", "marble-display-mmio=1", "dpu-scanout=1", "vsync=120", "vsync-fixed=1", "marble-wifi=4", "marble-wifi-service=1", "marble-audio=2", "bluetooth=1", "marble-haptics=2", "rootstage-runtime-usb=0", "marble-native-services=1", "appsync=1", "gpu-addon=1", "gpu-ttbr=2", "gpu-preempt=2", "early-retire=0", "offline-legacy-phase=4", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-transfer=1", "offline-legacy-retire=1", "offline-legacy-cpu-present=1", "offline-legacy-validate=1", "offline-key-events=1", "aks=1", "owner-dataprotect=1", "owner-staged-apps=1", "sheng-aks=1", "sheng-aks-sls=3", "marble-display-scale=3", "marble-ui-identity=1602", "sheng-disable-jobs=com.apple.CommCenter,com.apple.locationd,com.apple.fairplayd.H2", "marble-skip-setup=1", "no-lc=1"]
+        +"kernel_args" = ["-v", "serial=3", "keepsyms=1", "debug=0x14e", "msgbuf=4194304", "early_console=1", "-no_slto_panic", "cpus=8", "memory-outside=1", "smp=1", "armcpu-self-ipi=1", "armcpu-ipi-intid=1", "armcpu-redist-ipi=1", "marble-ufs=1", "marble-adreno=1", "fb-gpu=1", "fb-bgra=1", "sheng-gpu-addon=1", "diag=1", "marble-display-flip=1", "marble-display-mmio=1", "dpu-scanout=1", "vsync=120", "vsync-fixed=1", "marble-wifi=4", "marble-wifi-service=1", "marble-audio=2", "bluetooth=1", "marble-haptics=2", "rootstage-runtime-usb=0", "marble-native-services=1", "appsync=1", "gpu-addon=1", "gpu-ttbr=2", "gpu-preempt=2", "early-retire=0", "offline-legacy-phase=4", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-transfer=1", "offline-legacy-retire=1", "offline-legacy-cpu-present=1", "offline-legacy-validate=1", "offline-key-events=1", "aks=1", "owner-dataprotect=1", "owner-staged-apps=1", "sheng-aks=1", "sheng-aks-sls=3", "marble-display-scale=3", "marble-ui-identity=1602", "marble-ui-icon-scale=110", "marble-ui-label-scale=115", "sheng-disable-jobs=com.apple.CommCenter,com.apple.locationd,com.apple.fairplayd.H2", "marble-skip-setup=1", "no-lc=1"]
+         
+         ["payload"."adt"]
+         "chip_id" = "8030"
+        --- a/package/MarblePhoneUI.m
+        +++ b/package/MarblePhoneUI.m
+        @@ -141,9 +141,253 @@
+             return ((Class (*)(id, SEL, id, id))binding->original)(self, selector, screen, info);
+         }
+         
+        +// SpringBoardHome icon/label metrics.
+        +//
+        +// The home grid, the icon artwork size and the label font come from
+        +// SpringBoardHome's screen-type layout table, not from UIScreen bounds, so a
+        +// canvas/geometry change alone cannot enlarge them (and forcing the family
+        +// alone produced a narrow grid in the upstream vphone experiments).
+        +// Keep the canvas and the screen-type family untouched and scale the metrics
+        +// that the layout object returns, by boot-arg controlled percentages:
+        +//   marble-ui-icon-scale=110   (iconImageInfo.size + cornerRadius, percent)
+        +//   marble-ui-label-scale=115  (labelFont point size, percent)
+        +// 0 or 100 disables a knob.  SpringBoardHome is resolved at runtime
+        +// (objc_lookUpClass/dlsym) so MarbleUI does not link against it.
+        +typedef struct {
+        +    CGSize size;
+        +    CGFloat cornerRadius;
+        +    CGFloat scale;
+        +} MarbleIconImageInfo;
+        +
+        +static int marbleIconScalePercent = -1;
+        +static int marbleLabelScalePercent = -1;
+        +static unsigned marbleIconMetricsState;
+        +static IMP marbleOriginalLayoutForIconLocation;
+        +static IMP marbleOriginalIconImageInfo;
+        +static IMP marbleOriginalLabelFont;
+        +static Class marbleLayoutClasses[32];
+        +static unsigned marbleLayoutClassCount;
+        +static bool marbleIconMetricsLogged;
+        +static bool marbleIconMetricsMeasured;
+        +
+        +static int marblePercentArgument(const char *key, int fallback)
+        +{
+        +    int value = fallback;
+        +    char bootargs[4096] = {};
+        +    size_t size = sizeof(bootargs) - 1;
+        +    if (!sysctlbyname("kern.bootargs", bootargs, &size, NULL, 0)) {
+        +        char *found = strstr(bootargs, key);
+        +        if (found) {
+        +            char *end = NULL;
+        +            long parsed = strtol(found + strlen(key), &end, 10);
+        +            if (end && end != found + strlen(key) && parsed >= 0 && parsed <= 200)
+        +                value = (int)parsed;
+        +        }
+        +    }
+        +    return value;
+        +}
+        +
+        +static int marbleIconScale(void)
+        +{
+        +    int value = __atomic_load_n(&marbleIconScalePercent, __ATOMIC_ACQUIRE);
+        +    if (value >= 0) return value;
+        +    value = marblePercentArgument("marble-ui-icon-scale=", 110);
+        +    __atomic_store_n(&marbleIconScalePercent, value, __ATOMIC_RELEASE);
+        +    return value;
+        +}
+        +
+        +static int marbleLabelScale(void)
+        +{
+        +    int value = __atomic_load_n(&marbleLabelScalePercent, __ATOMIC_ACQUIRE);
+        +    if (value >= 0) return value;
+        +    value = marblePercentArgument("marble-ui-label-scale=", 115);
+        +    __atomic_store_n(&marbleLabelScalePercent, value, __ATOMIC_RELEASE);
+        +    return value;
+        +}
+        +
+        +static id marbleScaledFont(id font, CGFloat factor)
+        +{
+        +    if (!font || factor <= 1.0) return font;
+        +    SEL descriptorSelector = sel_registerName("fontDescriptor");
+        +    SEL pointSizeSelector = sel_registerName("pointSize");
+        +    if (![font respondsToSelector:descriptorSelector] || ![font respondsToSelector:pointSizeSelector])
+        +        return font;
+        +    id descriptor = ((id (*)(id, SEL))objc_msgSend)(font, descriptorSelector);
+        +    CGFloat pointSize = ((CGFloat (*)(id, SEL))objc_msgSend)(font, pointSizeSelector);
+        +    if (!descriptor || pointSize <= 0) return font;
+        +    CGFloat scaledSize = pointSize * factor;
+        +    id scaledDescriptor = ((id (*)(id, SEL, CGFloat))objc_msgSend)(descriptor,
+        +        sel_registerName("fontDescriptorWithSize:"), scaledSize);
+        +    Class fontClass = objc_lookUpClass("UIFont");
+        +    if (!scaledDescriptor || !fontClass) return font;
+        +    id scaled = ((id (*)(id, SEL, id, CGFloat))objc_msgSend)((id)fontClass,
+        +        sel_registerName("fontWithDescriptor:size:"), scaledDescriptor, scaledSize);
+        +    return scaled ? scaled : font;
+        +}
+        +
+        +static MarbleIconImageInfo marbleIconImageInfo(id self, SEL command)
+        +{
+        +    MarbleIconImageInfo info = ((MarbleIconImageInfo (*)(id, SEL))marbleOriginalIconImageInfo)(self, command);
+        +    int percent = marbleIconScale();
+        +    if (percent > 100) {
+        +        CGFloat factor = percent / 100.0;
+        +        if (info.size.width > 0) info.size.width *= factor;
+        +        if (info.size.height > 0) info.size.height *= factor;
+        +        if (info.cornerRadius > 0) info.cornerRadius *= factor;
+        +    }
+        +    return info;
+        +}
+        +
+        +static id marbleLabelFont(id self, SEL command)
+        +{
+        +    id font = ((id (*)(id, SEL))marbleOriginalLabelFont)(self, command);
+        +    int percent = marbleLabelScale();
+        +    return percent > 100 ? marbleScaledFont(font, percent / 100.0) : font;
+        +}
+        +
+        +static void marbleLogMethods(const char *label, Class cls)
+        +{
+        +    unsigned count = 0;
+        +    Method *methods = cls ? class_copyMethodList(cls, &count) : NULL;
+        +    char buffer[1024] = {};
+        +    size_t used = 0;
+        +    for (unsigned i = 0; i < count; ++i) {
+        +        const char *name = sel_getName(method_getName(methods[i]));
+        +        if (!strstr(name, "icon") && !strstr(name, "Icon") && !strstr(name, "label") &&
+        +            !strstr(name, "Label") && !strstr(name, "font") && !strstr(name, "Font") &&
+        +            !strstr(name, "spacing") && !strstr(name, "Spacing") && !strstr(name, "image") &&
+        +            !strstr(name, "Image") && !strstr(name, "column") && !strstr(name, "Column")) continue;
+        +        size_t length = strlen(name);
+        +        if (used + length + 2 >= sizeof(buffer)) break;
+        +        if (used) buffer[used++] = ' ';
+        +        memcpy(buffer + used, name, length);
+        +        used += length;
+        +    }
+        +    free(methods);
+        +    NSLog(@"[MarbleGeometry] %s methods: %s", label, buffer);
+        +}
+        +
+        +static void marbleLogGeometry(id provider)
+        +{
+        +    if (marbleIconMetricsLogged) return;
+        +    marbleIconMetricsLogged = true;
+        +    Class screenClass = objc_lookUpClass("UIScreen");
+        +    id screen = screenClass ? ((id (*)(id, SEL))objc_msgSend)((id)screenClass, sel_registerName("mainScreen")) : nil;
+        +    if (screen) {
+        +        CGRect bounds = ((CGRect (*)(id, SEL))objc_msgSend)(screen, sel_registerName("bounds"));
+        +        CGRect native = ((CGRect (*)(id, SEL))objc_msgSend)(screen, sel_registerName("nativeBounds"));
+        +        CGFloat scale = ((CGFloat (*)(id, SEL))objc_msgSend)(screen, sel_registerName("scale"));
+        +        CGFloat nativeScale = ((CGFloat (*)(id, SEL))objc_msgSend)(screen, sel_registerName("nativeScale"));
+        +        SEL typeSelector = sel_registerName("_screenType");
+        +        NSInteger screenType = [screen respondsToSelector:typeSelector]
+        +            ? ((NSInteger (*)(id, SEL))objc_msgSend)(screen, typeSelector) : -1;
+        +        int32_t (*deviceType)(void) = (int32_t (*)(void))dlsym(RTLD_DEFAULT, "SBHScreenTypeForCurrentDevice");
+        +        long family = deviceType ? deviceType() : -1;
+        +        SEL familySelector = sel_registerName("currentDeviceScreenType");
+        +        long providerFamily = provider && [provider respondsToSelector:familySelector]
+        +            ? ((long (*)(id, SEL))objc_msgSend)(provider, familySelector) : -1;
+        +        NSLog(@"[MarbleGeometry] bounds=%.2fx%.2f native=%.0fx%.0f scale=%.3f nativeScale=%.3f screenType=%ld sbhDevice=%ld providerFamily=%ld",
+        +            bounds.size.width, bounds.size.height, native.size.width, native.size.height, scale, nativeScale,
+        +            (long)screenType, family, providerFamily);
+        +    }
+        +    NSLog(@"[MarbleGeometry] iconPercent=%d labelPercent=%d state=%u layoutClasses=%u",
+        +        marbleIconScale(), marbleLabelScale(), marbleIconMetricsState, marbleLayoutClassCount);
+        +}
+        +
+        +static void marbleInstallLayoutMetrics(id layout)
+        +{
+        +    if (!layout) return;
+        +    Class cls = object_getClass(layout);
+        +    for (unsigned i = 0; i < marbleLayoutClassCount; ++i)
+        +        if (marbleLayoutClasses[i] == cls) return;
+        +
+        +    Method icon = class_getInstanceMethod(cls, sel_registerName("iconImageInfo"));
+        +    Method label = class_getInstanceMethod(cls, sel_registerName("labelFont"));
+        +
+        +    static bool inspected;
+        +    if (!inspected) {
+        +        inspected = true;
+        +        char type[256] = {};
+        +        if (icon) method_getReturnType(icon, type, sizeof(type));
+        +        NSLog(@"[MarbleGeometry] layout class=%s iconImageInfo=%s return=%s labelFont=%s",
+        +            class_getName(cls), icon ? "yes" : "no", type, label ? "yes" : "no");
+        +        if (!icon || !label) {
+        +            marbleLogMethods(class_getName(cls), cls);
+        +            Class iconView = objc_lookUpClass("SBIconView");
+        +            if (iconView) marbleLogMethods("SBIconView", iconView);
+        +        }
+        +    }
+        +
+        +    if (icon && !marbleOriginalIconImageInfo) {
+        +        char type[256] = {};
+        +        method_getReturnType(icon, type, sizeof(type));
+        +        int doubles = 0;
+        +        for (const char *c = type; *c; ++c) if (*c == 'd') ++doubles;
+        +        // SBIconImageInfo = { CGSize size; double cornerRadius; double scale; } (32 bytes).
+        +        if (signature(icon, '{', 0, "") && strstr(type, "=dd}") && doubles == 4) {
+        +            marbleOriginalIconImageInfo = method_setImplementation(icon, (IMP)marbleIconImageInfo);
+        +            NSLog(@"[MarbleGeometry] hooked %s iconImageInfo", class_getName(cls));
+        +        } else {
+        +            NSLog(@"[MarbleGeometry] unsupported iconImageInfo encoding %s", type);
+        +        }
+        +    }
+        +    if (label && !marbleOriginalLabelFont && signature(label, '@', 0, "")) {
+        +        marbleOriginalLabelFont = method_setImplementation(label, (IMP)marbleLabelFont);
+        +        NSLog(@"[MarbleGeometry] hooked %s labelFont", class_getName(cls));
+        +    }
+        +    if (marbleLayoutClassCount < 32) marbleLayoutClasses[marbleLayoutClassCount++] = cls;
+        +
+        +    if (!marbleIconMetricsMeasured && (marbleOriginalIconImageInfo || marbleOriginalLabelFont)) {
+        +        marbleIconMetricsMeasured = true;
+        +        CGFloat width = 0, height = 0, corner = 0, infoScale = 0, pointSize = 0;
+        +        if (marbleOriginalIconImageInfo) {
+        +            MarbleIconImageInfo info = ((MarbleIconImageInfo (*)(id, SEL))marbleOriginalIconImageInfo)(layout,
+        +                sel_registerName("iconImageInfo"));
+        +            width = info.size.width; height = info.size.height; corner = info.cornerRadius; infoScale = info.scale;
+        +        }
+        +        if (marbleOriginalLabelFont) {
+        +            id font = ((id (*)(id, SEL))marbleOriginalLabelFont)(layout, sel_registerName("labelFont"));
+        +            if (font && [font respondsToSelector:sel_registerName("pointSize")])
+        +                pointSize = ((CGFloat (*)(id, SEL))objc_msgSend)(font, sel_registerName("pointSize"));
+        +        }
+        +        NSLog(@"[MarbleGeometry] original icon=%.2fx%.2f corner=%.2f scale=%.2f font=%.2f -> icon=%.2fx%.2f font=%.2f",
+        +            width, height, corner, infoScale, pointSize,
+        +            width * marbleIconScale() / 100.0, height * marbleIconScale() / 100.0,
+        +            pointSize * marbleLabelScale() / 100.0);
+        +    }
+        +}
+        +
+        +static id marbleLayoutForIconLocation(id self, SEL command, id location)
+        +{
+        +    id layout = ((id (*)(id, SEL, id))marbleOriginalLayoutForIconLocation)(self, command, location);
+        +    marbleLogGeometry(self);
+        +    marbleInstallLayoutMetrics(layout);
+        +    return layout;
+        +}
+        +
+        +static void installIconMetrics(void)
+        +{
+        +    if (strcmp(getprogname(), "SpringBoard")) return;
+        +    if (marbleIconScale() <= 100 && marbleLabelScale() <= 100) return;
+        +    unsigned expected = 0;
+        +    if (!__atomic_compare_exchange_n(&marbleIconMetricsState, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+        +    Class provider = objc_lookUpClass("SBHDefaultIconListLayoutProvider");
+        +    Method method = provider ? class_getInstanceMethod(provider, sel_registerName("layoutForIconLocation:")) : NULL;
+        +    if (!signature(method, '@', 1, "@")) {
+        +        // SpringBoardHome may not be mapped yet; imageAdded() calls us again.
+        +        __atomic_store_n(&marbleIconMetricsState, 0u, __ATOMIC_RELEASE);
+        +        return;
+        +    }
+        +    marbleOriginalLayoutForIconLocation = method_setImplementation(method, (IMP)marbleLayoutForIconLocation);
+        +    __atomic_store_n(&marbleIconMetricsState, 2u, __ATOMIC_RELEASE);
+        +    NSLog(@"[MarbleGeometry] installed icon=%d%% label=%d%% provider=%p",
+        +        marbleIconScale(), marbleLabelScale(), provider);
+        +}
+        +
+         static void installNativeScreen(void)
+         {
+             marble_screen_geometry_install();
+        +    installIconMetrics();
+             for (unsigned i = 0; i < sizeof(visualBindings) / sizeof(visualBindings[0]); ++i) {
+                 struct VisualProviderBinding *binding = &visualBindings[i];
+                 if (binding->original) continue;
+        PATCH
+        grep -q 'standard_height_pixels = 2500' "$DEVICE/profiles/marble-display.toml"
+        grep -q "chosen\[0\]\['canvas-width'\]" "$DEVICE/scripts/pack_ios27.py"
+        grep -q 'installIconMetrics' "$DEVICE/package/MarblePhoneUI.m"
+        grep -q 'marble-ui-icon-scale=110' "$DEVICE/board.toml"
+        echo 'UI geometry-next applied (1125x2500 canvas request + 110%/115% SpringBoardHome icon/label metrics)'
     - name: Check macOS SDK and AEA support
       run: |
         set -euo pipefail
