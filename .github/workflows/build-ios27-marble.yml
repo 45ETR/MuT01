@@ -1,4 +1,4 @@
-name: Build marble iOS 27.2
+name: Build marble iOS 27.2 (quiet perf kernel)
 on:
   workflow_dispatch:
     inputs:
@@ -241,6 +241,297 @@ jobs:
          }
         PATCH
         git -C "$DEVICE" diff --check -- package/MarbleSetupPolicy.c
+    - name: Apply MarbleMetal optional-overlay fallback
+      run: |
+        set -euo pipefail
+        PATCH_FILE="$RUNNER_TEMP/marblemetal-optional-overlays.patch"
+        cat > "$PATCH_FILE" <<'PATCH'
+        diff --git a/package/MarbleMetal.c b/package/MarbleMetal.c
+        index 380fd00..8e3f892 100644
+        --- a/package/MarbleMetal.c
+        +++ b/package/MarbleMetal.c
+        @@ -116,6 +116,29 @@ native_gpu_addon_mount(proc_t p, user_addr_t scratch, user_addr_t offset, const
+                 point, point_size, visible, own, stage, status);
+         }
+         
+        +/* Optional feature overlays (wallpaper, event timing, Bluetooth, AppSync,
+        + * Wi-Fi and haptics) may legitimately be absent from the boot payload or Data
+        + * seed; the 24B119 GPU addon carries no bluetooth-lib/bluetooth-bin, no
+        + * N104 event-timing profile and no 360w wallpaper.  Only "not found" (the
+        + * upper source, the mount point or the expected visible entry is absent) is
+        + * non-fatal: the already verified NativeAdrenoMetal overlay stays mounted and
+        + * the boot continues.  Any other error stays fatal and names its stage/errno. */
+        +static int
+        +native_gpu_addon_optional(int flags, proc_t p, user_addr_t scratch, user_addr_t offset, const char *source, size_t source_size,
+        +    const char *point, size_t point_size, const char *visible, const char *own, volatile int *stage, volatile int *status)
+        +{
+        +    native_gpu_addon_mount_flags(flags, p, scratch, offset, source, source_size,
+        +        point, point_size, visible, own, stage, status);
+        +    if (*status == ENOENT || *status == ENOTDIR) {
+        +        printf("MarbleMetal: optional overlay %s stage=%d status=%d skipped\n", point, *stage, *status);
+        +        return 0;
+        +    }
+        +    if (*status) {
+        +        printf("MarbleMetal: overlay %s stage=%d failed %d\n", point, *stage, *status);
+        +    }
+        +    return *status;
+        +}
+        +
+         // A boot-only bind must not merge Mav16 leftovers into the verified Mav23 set.
+         // The host creates the sibling marker only after reading back all 19 files.
+         static int marble_bb_lookup(const char *path)
+        @@ -379,10 +402,15 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
+             PE_parse_boot_argn("sheng-gpu-addon", &enabled, sizeof(enabled));
+             if (!enabled) return 0;
+             native_gpu_addon_install(process, scratch);
+        -    if (native_gpu_addon_error || native_gpu_addon_files < 1)
+        +    if (native_gpu_addon_error || native_gpu_addon_files < 1) {
+        +        printf("MarbleMetal: addon install files=%d written=%d reused=%d failed=%d error=%d\n",
+        +            native_gpu_addon_files, native_gpu_addon_written, native_gpu_addon_same,
+        +            native_gpu_addon_failed, native_gpu_addon_error);
+                 return native_gpu_addon_error ? native_gpu_addon_error : ENOENT;
+        +    }
+             static const char source[] = "/private/var/ngpu/addons";
+             static const char target[] = "/System/Library/Extensions";
+        +    /* Core GPU path: NativeAdrenoMetal is mandatory and stays fatal on any error. */
+             native_gpu_addon_mount(process, scratch, 0x400, source, sizeof(source), target, sizeof(target),
+                 "/System/Library/Extensions/NativeAdrenoMetal.bundle/Info.plist",
+                 "/System/Library/Extensions/NativeAdrenoMetal.bundle/NativeAdrenoMetal",
+        @@ -391,39 +419,41 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
+                 native_gpu_addon_files, native_gpu_addon_written, native_gpu_addon_same,
+                 native_gpu_addon_failed, native_gpu_addon_stage, native_gpu_addon_status);
+             if (native_gpu_addon_status) return native_gpu_addon_status;
+        +    int error;
+             static const char wallpaper_source[] = "/private/var/ngpu/wallpaper";
+             static const char wallpaper_target[] = "/Library/Wallpaper";
+        -    native_gpu_addon_mount(process, scratch, 0x400, wallpaper_source, sizeof(wallpaper_source),
+        -        wallpaper_target, sizeof(wallpaper_target),
+        +    error = native_gpu_addon_optional(MNT_UNION, process, scratch, 0x400,
+        +        wallpaper_source, sizeof(wallpaper_source), wallpaper_target, sizeof(wallpaper_target),
+                 "/Library/Wallpaper/Collections/Stripe.wallpaperCollection/WallpaperCollection.plist",
+                 "/Library/Wallpaper/Collections/iOS_17~iphone.wallpaperCollection/Wallpapers/7565.iOS_17-360w-800h@3x~iphone.wallpaper/Wallpaper.plist",
+                 &native_gpu_addon2_stage, &native_gpu_addon2_status);
+             printf("MarbleMetal: wallpaper mount=%d/%d\n", native_gpu_addon2_stage, native_gpu_addon2_status);
+        -    if (native_gpu_addon2_status) return native_gpu_addon2_status;
+        +    if (error) return error;
+             static const char timing_source[] = "/private/var/ngpu/event-timing";
+             static const char timing_target[] = "/System/Library/EventTimingProfiles";
+        -    native_gpu_addon_mount(process, scratch, 0x400, timing_source, sizeof(timing_source),
+        -        timing_target, sizeof(timing_target),
+        +    error = native_gpu_addon_optional(MNT_UNION, process, scratch, 0x400,
+        +        timing_source, sizeof(timing_source), timing_target, sizeof(timing_target),
+                 "/System/Library/EventTimingProfiles/N104.Default.plist",
+                 "/System/Library/EventTimingProfiles/D84.Default.plist",
+                 &native_gpu_addon3_stage, &native_gpu_addon3_status);
+             printf("MarbleMetal: event timing mount=%d/%d\n", native_gpu_addon3_stage, native_gpu_addon3_status);
+        +    if (error) return error;
+             uint32_t bluetooth = 0;
+             PE_parse_boot_argn("bluetooth", &bluetooth, sizeof(bluetooth));
+             if (bluetooth == 1) {
+                 static const char library[] = "/private/var/ngpu/bluetooth-lib";
+                 static const char binaries[] = "/private/var/ngpu/bluetooth-bin";
+        -        native_gpu_addon_mount(process, scratch, 0x400, library, sizeof(library),
+        -            "/usr/lib", sizeof("/usr/lib"), "/usr/lib/dyld", "/usr/lib/QcaBTType0.dylib",
+        +        error = native_gpu_addon_optional(MNT_UNION, process, scratch, 0x400,
+        +            library, sizeof(library), "/usr/lib", sizeof("/usr/lib"), "/usr/lib/dyld", "/usr/lib/QcaBTType0.dylib",
+                     &marble_bluetooth_overlay_stage[0], &marble_bluetooth_overlay_status[0]);
+        -        if (marble_bluetooth_overlay_status[0]) return marble_bluetooth_overlay_status[0];
+        -        native_gpu_addon_mount(process, scratch, 0x400, binaries, sizeof(binaries),
+        -            "/usr/sbin", sizeof("/usr/sbin"), "/usr/sbin/notifyd", "/usr/sbin/QcaBluetooth.runtime",
+        -            &marble_bluetooth_overlay_stage[1], &marble_bluetooth_overlay_status[1]);
+        +        if (!error)
+        +            error = native_gpu_addon_optional(MNT_UNION, process, scratch, 0x400,
+        +                binaries, sizeof(binaries), "/usr/sbin", sizeof("/usr/sbin"), "/usr/sbin/notifyd", "/usr/sbin/QcaBluetooth.runtime",
+        +                &marble_bluetooth_overlay_stage[1], &marble_bluetooth_overlay_status[1]);
+                 printf("MarbleBluetooth: library=%d/%d services=%d/%d\n",
+                     marble_bluetooth_overlay_stage[0], marble_bluetooth_overlay_status[0],
+                     marble_bluetooth_overlay_stage[1], marble_bluetooth_overlay_status[1]);
+        -        if (marble_bluetooth_overlay_status[1]) return marble_bluetooth_overlay_status[1];
+        +        if (error) return error;
+             }
+             uint32_t appsync = 0;
+             PE_parse_boot_argn("appsync", &appsync, sizeof(appsync));
+        @@ -434,25 +464,27 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
+                 static const char helper_point[] = "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/com.apple.MobileInstallationHelperService.xpc";
+                 static const char coreservices[] = "/private/var/ngpu/appsync/coreservices";
+                 static volatile int stages[4], status[4];
+        -        native_gpu_addon_mount(process, scratch, 0x400, library, sizeof(library),
+        +        error = native_gpu_addon_optional(MNT_UNION, process, scratch, 0x400, library, sizeof(library),
+                     "/usr/lib", sizeof("/usr/lib"), "/usr/lib/dyld", "/usr/lib/UniXNUAppSync.dylib",
+                     &stages[0], &status[0]);
+        -        if (status[0]) return status[0];
+        -        native_gpu_addon_mount(process, scratch, 0x400, libexec, sizeof(libexec),
+        -            "/usr/libexec", sizeof("/usr/libexec"), "/usr/libexec/launchd_cache_loader", "/usr/libexec/unixnu-appinst",
+        -            &stages[1], &status[1]);
+        -        native_gpu_addon_mount(process, scratch, 0x400, helper, sizeof(helper),
+        -            helper_point, sizeof(helper_point),
+        -            "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/com.apple.MobileInstallationHelperService.xpc/Info.plist",
+        -            "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/com.apple.MobileInstallationHelperService.xpc/UniXNUAppSync.runtime",
+        -            &stages[2], &status[2]);
+        -        native_gpu_addon_mount(process, scratch, 0x400, coreservices, sizeof(coreservices),
+        -            "/System/Library/CoreServices", sizeof("/System/Library/CoreServices"),
+        -            "/System/Library/CoreServices/SystemVersion.plist",
+        -            "/System/Library/CoreServices/SpringBoard.app/UniXNUAppSync.runtime", &stages[3], &status[3]);
+        +        if (!error)
+        +            error = native_gpu_addon_optional(MNT_UNION, process, scratch, 0x400, libexec, sizeof(libexec),
+        +                "/usr/libexec", sizeof("/usr/libexec"), "/usr/libexec/launchd_cache_loader", "/usr/libexec/unixnu-appinst",
+        +                &stages[1], &status[1]);
+        +        if (!error)
+        +            error = native_gpu_addon_optional(MNT_UNION, process, scratch, 0x400, helper, sizeof(helper),
+        +                helper_point, sizeof(helper_point),
+        +                "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/com.apple.MobileInstallationHelperService.xpc/Info.plist",
+        +                "/System/Library/PrivateFrameworks/MobileInstallation.framework/XPCServices/com.apple.MobileInstallationHelperService.xpc/UniXNUAppSync.runtime",
+        +                &stages[2], &status[2]);
+        +        if (!error)
+        +            error = native_gpu_addon_optional(MNT_UNION, process, scratch, 0x400, coreservices, sizeof(coreservices),
+        +                "/System/Library/CoreServices", sizeof("/System/Library/CoreServices"),
+        +                "/System/Library/CoreServices/SystemVersion.plist",
+        +                "/System/Library/CoreServices/SpringBoard.app/UniXNUAppSync.runtime", &stages[3], &status[3]);
+                 printf("MarbleAppSync: library=%d/%d installd=%d/%d helper=%d/%d SpringBoard=%d/%d\n",
+                     stages[0], status[0], stages[1], status[1], stages[2], status[2], stages[3], status[3]);
+        -        for (unsigned i = 1; i < 4; ++i) if (status[i]) return status[i];
+        +        if (error) return error;
+             }
+             uint32_t wifi_service = 0;
+             PE_parse_boot_argn("marble-wifi-service", &wifi_service, sizeof(wifi_service));
+        @@ -460,18 +492,19 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
+                 static const char wifi_xpc[] = "/private/var/ngpu/xpc";
+                 static const char wifi_bin[] = "/private/var/ngpu/bin";
+                 volatile int wifi_stage = 0, wifi_status = -1;
+        -        native_gpu_addon_mount(process, scratch, 0x400, wifi_bin, sizeof(wifi_bin),
+        +        error = native_gpu_addon_optional(MNT_UNION, process, scratch, 0x400, wifi_bin, sizeof(wifi_bin),
+                     "/usr/libexec", sizeof("/usr/libexec"),
+                     "/usr/libexec/launchd_cache_loader", "/usr/libexec/unixnu-wpa_supplicant",
+                     &wifi_stage, &wifi_status);
+                 printf("MarbleWifi: service binary mount=%d/%d\n", wifi_stage, wifi_status);
+        -        if (wifi_status) return wifi_status;
+        -        native_gpu_addon_mount(process, scratch, 0x400, wifi_xpc, sizeof(wifi_xpc),
+        -            "/System/Library/xpc", sizeof("/System/Library/xpc"),
+        -            "/System/Library/xpc/launchd.plist", "/System/Library/xpc/launchd.plist.sig",
+        -            &wifi_stage, &wifi_status);
+        -        printf("MarbleWifi: launchd cache mount=%d/%d\n", wifi_stage, wifi_status);
+        -        if (wifi_status) return wifi_status;
+        +        if (!error) {
+        +            error = native_gpu_addon_optional(MNT_UNION, process, scratch, 0x400, wifi_xpc, sizeof(wifi_xpc),
+        +                "/System/Library/xpc", sizeof("/System/Library/xpc"),
+        +                "/System/Library/xpc/launchd.plist", "/System/Library/xpc/launchd.plist.sig",
+        +                &wifi_stage, &wifi_status);
+        +            printf("MarbleWifi: launchd cache mount=%d/%d\n", wifi_stage, wifi_status);
+        +        }
+        +        if (error) return error;
+             }
+             uint32_t haptics = 0;
+             PE_parse_boot_argn("marble-haptics", &haptics, sizeof(haptics));
+        @@ -482,21 +515,21 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
+                 static const char hal[] = "/private/var/ngpu/haptics-hal";
+         #endif
+                 static const char tunings[] = "/private/var/ngpu/haptics-tunings";
+        -        native_gpu_addon_mount(process, scratch, 0x400, hal, sizeof(hal),
+        +        error = native_gpu_addon_optional(MNT_UNION, process, scratch, 0x400, hal, sizeof(hal),
+                     "/System/Library/Audio/Plug-Ins/HAL", sizeof("/System/Library/Audio/Plug-Ins/HAL"),
+                     "/System/Library/Audio/Plug-Ins/HAL/AirPlayHalogen.driver/Info.plist",
+                     "/System/Library/Audio/Plug-Ins/HAL/MarbleHaptics.driver/Info.plist",
+                     &marble_haptics_overlay_stage[0], &marble_haptics_overlay_status[0]);
+        -        if (marble_haptics_overlay_status[0]) return marble_haptics_overlay_status[0];
+        -        native_gpu_addon_mount(process, scratch, 0x400, tunings, sizeof(tunings),
+        -            "/Library/Audio/Tunings", sizeof("/Library/Audio/Tunings"),
+        -            "/Library/Audio/Tunings/N104/Haptics/hapticengineconfig.plist",
+        -            "/Library/Audio/Tunings/D84/Haptics/hapticengineconfig.plist",
+        -            &marble_haptics_overlay_stage[1], &marble_haptics_overlay_status[1]);
+        +        if (!error)
+        +            error = native_gpu_addon_optional(MNT_UNION, process, scratch, 0x400, tunings, sizeof(tunings),
+        +                "/Library/Audio/Tunings", sizeof("/Library/Audio/Tunings"),
+        +                "/Library/Audio/Tunings/N104/Haptics/hapticengineconfig.plist",
+        +                "/Library/Audio/Tunings/D84/Haptics/hapticengineconfig.plist",
+        +                &marble_haptics_overlay_stage[1], &marble_haptics_overlay_status[1]);
+                 printf("MarbleHaptics: HAL overlay=%d/%d tunings=%d/%d\n",
+                     marble_haptics_overlay_stage[0], marble_haptics_overlay_status[0],
+                     marble_haptics_overlay_stage[1], marble_haptics_overlay_status[1]);
+        -        if (marble_haptics_overlay_status[1]) return marble_haptics_overlay_status[1];
+        +        if (error) return error;
+             }
+             uint32_t modem = 0;
+             PE_parse_boot_argn("marble-modem", &modem, sizeof(modem));
+        @@ -540,5 +573,9 @@ int native_marble_metal_prepare(proc_t process, user_addr_t scratch)
+                     }
+                 }
+             }
+        -    return native_gpu_addon3_status;
+        +    /* Every remaining failure above was already returned; absent optional
+        +     * overlays were recorded in their stage/status variables and skipped.
+        +     * (native_gpu_addon3_status keeps its event-timing meaning and is not a
+        +     * success gate: a missing N104 profile is tolerated.) */
+        +    return 0;
+         }
+        PATCH
+        shasum -a 256 "$PATCH_FILE"
+        if git -C "$DEVICE" apply --check --whitespace=nowarn "$PATCH_FILE"; then
+          git -C "$DEVICE" apply --whitespace=nowarn "$PATCH_FILE"
+        else
+          echo 'Strict git apply --check failed; retrying with --ignore-space-change'
+          git -C "$DEVICE" apply --check --whitespace=nowarn --ignore-space-change "$PATCH_FILE"
+          git -C "$DEVICE" apply --whitespace=nowarn --ignore-space-change "$PATCH_FILE"
+        fi
+        git -C "$DEVICE" diff --check -- package/MarbleMetal.c
+        grep -q 'native_gpu_addon_optional' "$DEVICE/package/MarbleMetal.c"
+        echo 'MarbleMetal optional-overlay fallback applied'
+    - name: Apply Adreno sandbox grant wildcard fix
+      run: |
+        set -euo pipefail
+        git -C "$DEVICE" apply --whitespace=nowarn <<'PATCH'
+        diff --git a/ios27/source/patches/xnu/zzw-native-adreno-sandbox-grant.patch b/ios27/source/patches/xnu/zzw-native-adreno-sandbox-grant.patch
+        index 85c2cef..3262030 100644
+        --- a/ios27/source/patches/xnu/zzw-native-adreno-sandbox-grant.patch
+        +++ b/ios27/source/patches/xnu/zzw-native-adreno-sandbox-grant.patch
+        @@ -8,7 +8,7 @@ index e7d6592..f940ab2 100644
+          /* Routine io_service_open_ndr */
+         +/*
+         + * The native GPU driver names, by the property NativeSandboxGrantProcess on its accelerator service, the processes (a comma-separated list of
+        -+ * process names, the render server and the other processes that run its Metal plugin) to which it grants its own user client in place of the
+        ++ * process names, or "*" for every process, the render server and the other processes that run its Metal plugin) to which it grants its own user client in place of the
+         + * sandbox's verdict: the original profiles name no class of that driver. Nothing else is affected.
+         + */
+         +extern "C" void proc_selfname(char * buf, int size);
+        @@ -26,6 +26,10 @@ index e7d6592..f940ab2 100644
+         +		while (at[length] && at[length] != ',') {
+         +			++length;
+         +		}
+        ++		/* "*" alone names every process; the driver publishes it for boards whose GPU is shared by all clients. */
+        ++		if (length == 1 && at[0] == '*') {
+        ++			return true;
+        ++		}
+         +		/* A process name holds 16 characters, so a longer entry is compared by its first 16. */
+         +		if (length && 0 == strncmp(name, at, length < sizeof(name) - 1 ? length : sizeof(name) - 1)
+         +		    && (length >= sizeof(name) - 1 || name[length] == 0)) {
+        diff --git a/ios27/source/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch b/ios27/source/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch
+        index 571316a..87dbeab 100644
+        --- a/ios27/source/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch
+        +++ b/ios27/source/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch
+        @@ -8,7 +8,7 @@ index 206fd50f..d0111c12 100644
+          /* Routine io_service_open_ndr */
+         +/*
+         + * The native GPU driver names, by the property NativeSandboxGrantProcess on its accelerator service, the processes (a comma-separated list of
+        -+ * process names, the render server and the other processes that run its Metal plugin) to which it grants its own user client in place of the
+        ++ * process names, or "*" for every process, the render server and the other processes that run its Metal plugin) to which it grants its own user client in place of the
+         + * sandbox's verdict: the original profiles name no class of that driver. Nothing else is affected.
+         + */
+         +extern "C" void proc_selfname(char * buf, int size);
+        @@ -26,6 +26,10 @@ index 206fd50f..d0111c12 100644
+         +		while (at[length] && at[length] != ',') {
+         +			++length;
+         +		}
+        ++		/* "*" alone names every process; the driver publishes it for boards whose GPU is shared by all clients. */
+        ++		if (length == 1 && at[0] == '*') {
+        ++			return true;
+        ++		}
+         +		/* A process name holds 16 characters, so a longer entry is compared by its first 16. */
+         +		if (length && 0 == strncmp(name, at, length < sizeof(name) - 1 ? length : sizeof(name) - 1)
+         +		    && (length >= sizeof(name) - 1 || name[length] == 0)) {
+        PATCH
+        grep -q 'names every process' "$DEVICE/ios27/source/patches/xnu/zzw-native-adreno-sandbox-grant.patch"
+        grep -q 'names every process' "$DEVICE/ios27/source/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch"
+        grep -q 'length == 1' "$DEVICE/ios27/source/patches/xnu/zzw-native-adreno-sandbox-grant.patch"
+        echo 'Adreno sandbox grant wildcard fix applied (NativeSandboxGrantProcess "*" now names every process)'
     - name: Check macOS SDK and AEA support
       run: |
         set -euo pipefail
@@ -400,6 +691,41 @@ jobs:
         fi
         test -s "$WIFI/objects/build-report.json"
         ls "$WIFI/objects"/*.o | wc -l
+    - name: Trim bring-up kernel log noise
+      run: |
+        set -euo pipefail
+        python3 - "$DEVICE" <<'PY'
+        from pathlib import Path
+        import sys
+
+        device = Path(sys.argv[1])
+        series = device / 'patches/ios27-debug/series'
+        dropped = 'shared-region-diagnostics.patch'
+        lines = series.read_text().splitlines()
+        if dropped not in [line.strip() for line in lines]:
+            raise SystemExit('expected shared-region-diagnostics.patch in ios27-debug series')
+        kept = [line for line in lines if line.strip() != dropped]
+        series.write_text('\n'.join(kept) + '\n')
+
+        board_path = device / 'board.toml'
+        text = board_path.read_text()
+        old = ('"-v", "serial=3", "keepsyms=1", "debug=0x14e", "msgbuf=4194304", '
+               '"early_console=1", ')
+        new = '"serial=0", "keepsyms=1", "msgbuf=4194304", '
+        if text.count(old) != 1:
+            raise SystemExit('expected exactly one kernel_args logging prefix to trim')
+        board_path.write_text(text.replace(old, new))
+        print('ios27-debug series kept:', len(kept), 'patches (dropped', dropped + ')')
+        for line in board_path.read_text().splitlines():
+            if line.startswith('"kernel_args"'):
+                print('kernel_args:', line[:230])
+        PY
+        if grep -q 'shared-region-diagnostics' "$DEVICE/patches/ios27-debug/series"; then
+          echo 'shared-region-diagnostics.patch is still listed' >&2
+          exit 1
+        fi
+        grep -q '"serial=0", "keepsyms=1", "msgbuf=4194304"' "$DEVICE/board.toml"
+        echo 'Bring-up kernel log noise trimmed for this build only (source checkout is not committed).'
     - name: Build kernel and strict 24B119 prelink
       env:
         GITHUB_TOKEN: ${{ github.token }}
@@ -981,6 +1307,7 @@ jobs:
         DATA_SEED_SOURCE: ${{ inputs.data_seed_source }}
       run: |
         set -euo pipefail
+        DATA_SEED_SOURCE="${DATA_SEED_SOURCE:-os_skeleton}"
         PRIVATE="$RUNNER_TEMP/ios27-private-inputs"
         mkdir -p "$PRIVATE/data"
         if [[ -z "${IOS27_PRIVATE_INPUTS_URL:-}" ]]; then
@@ -2053,9 +2380,11 @@ jobs:
     - name: Build runtime and package boot image
       if: ${{ inputs.build_mode == 'full_image' }}
       env:
+        DATA_SEED_SOURCE: ${{ inputs.data_seed_source }}
         UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
       run: |
         set -euo pipefail
+        DATA_SEED_SOURCE="${DATA_SEED_SOURCE:-os_skeleton}"
         WIFI="$RUNNER_TEMP/ios27-wifi-firmware"
         PRIVATE="$RUNNER_TEMP/ios27-private-inputs"
         mkdir -p "$WIFI"
@@ -2133,9 +2462,23 @@ jobs:
         else
           IDENTITY_ARGS=(--unique-chip-id "${UNIXNU_UNIQUE_CHIP_ID:-1a2b3c4d5e6f7788}")
         fi
+        python3 - "$DEVICE/scripts/build_ios27_runtime.py" <<'PY'
+        import pathlib, sys
+        path = pathlib.Path(sys.argv[1])
+        src = path.read_text()
+        old = 'round(layout["logical_width"])}w-{round(layout["logical_height"])}h'
+        new = 'round(display["width_pixels"] / display["scale"])}w-{round(display["height_pixels"] / display["scale"])}h'
+        if src.count(old) == 1:
+            path.write_text(src.replace(old, new, 1))
+            print('Marble wallpaper screen class patched to native panel points (360w-800h@3x~iphone)')
+        elif src.count(new) == 1:
+            print('Marble wallpaper screen class already native panel points')
+        else:
+            raise SystemExit('build_ios27_runtime.py wallpaper screen expression not found exactly once')
+        PY
         python3 "$DEVICE/scripts/build_ios27_runtime.py" --os-root "$IOS27_OS_ROOT" --cryptex-root "$IOS27_CRYPTEX_ROOT" --output "$OUTPUT/runtime" --gpu-addon "$OUTPUT/gpu/metal.gpuaddon"
         python3 "$DEVICE/scripts/assemble_ios27_runtime.py" --root "$OUTPUT" --runtime "$OUTPUT/runtime" --output "$OUTPUT/runtime-payload" --wifi-firmware "$WIFI"
-        python3 "$DEVICE/scripts/pack_ios27.py" --root "$OUTPUT" --output "$OUTPUT/candidate" --runtime "$OUTPUT/runtime-payload" --addon "$OUTPUT/runtime-payload/runtime.gpuaddon" --owner-trust-cache "$OUTPUT/runtime-payload/owner.trustcache" --data-seed "$PRIVATE/data/Data.rdisk" --dsp "$DSP" "${IDENTITY_ARGS[@]}"
+        python3 "$DEVICE/scripts/pack_ios27.py" --root "$OUTPUT" --output "$OUTPUT/candidate" --runtime "$OUTPUT/runtime-payload" --addon "$OUTPUT/runtime-payload/runtime.gpuaddon" --owner-trust-cache "$OUTPUT/runtime-payload/owner.trustcache" --data-seed "$PRIVATE/data/Data.rdisk" --dsp "$DSP" --boot-arg bluetooth=0 "${IDENTITY_ARGS[@]}"
         mkdir -p "$RUNNER_TEMP/ios27-image-export/device-assets"
         cp "$OUTPUT/candidate/marble_ios27_temporary_boot.img" "$RUNNER_TEMP/ios27-image-export/"
         cp "$OUTPUT/candidate/candidate.json" "$OUTPUT/kernel.fileset.json" "$RUNNER_TEMP/ios27-image-export/"
