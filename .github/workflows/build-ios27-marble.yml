@@ -1,4 +1,4 @@
-name: Build marble iOS 27.2 (quiet perf kernel)
+name: Build marble iOS 27.2 (quiet log + GPU grant + UI geometry)
 on:
   workflow_dispatch:
     inputs:
@@ -479,11 +479,16 @@ jobs:
       run: |
         set -euo pipefail
         git -C "$DEVICE" apply --whitespace=nowarn <<'PATCH'
-        diff --git a/ios27/source/patches/xnu/zzw-native-adreno-sandbox-grant.patch b/ios27/source/patches/xnu/zzw-native-adreno-sandbox-grant.patch
-        index 85c2cef..3262030 100644
         --- a/ios27/source/patches/xnu/zzw-native-adreno-sandbox-grant.patch
         +++ b/ios27/source/patches/xnu/zzw-native-adreno-sandbox-grant.patch
-        @@ -8,7 +8,7 @@ index e7d6592..f940ab2 100644
+        @@ -2,13 +2,13 @@
+         index e7d6592..f940ab2 100644
+         --- a/iokit/Kernel/IOUserClient.cpp
+         +++ b/iokit/Kernel/IOUserClient.cpp
+        -@@ -4325,6 +4325,36 @@ is_io_service_set_authorization_id(
+        +@@ -4325,6 +4325,40 @@ is_io_service_set_authorization_id(
+          }
+          
           /* Routine io_service_open_ndr */
          +/*
          + * The native GPU driver names, by the property NativeSandboxGrantProcess on its accelerator service, the processes (a comma-separated list of
@@ -492,7 +497,7 @@ jobs:
          + * sandbox's verdict: the original profiles name no class of that driver. Nothing else is affected.
          + */
          +extern "C" void proc_selfname(char * buf, int size);
-        @@ -26,6 +26,10 @@ index e7d6592..f940ab2 100644
+        @@ -26,6 +26,10 @@
          +		while (at[length] && at[length] != ',') {
          +			++length;
          +		}
@@ -503,11 +508,43 @@ jobs:
          +		/* A process name holds 16 characters, so a longer entry is compared by its first 16. */
          +		if (length && 0 == strncmp(name, at, length < sizeof(name) - 1 ? length : sizeof(name) - 1)
          +		    && (length >= sizeof(name) - 1 || name[length] == 0)) {
-        diff --git a/ios27/source/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch b/ios27/source/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch
-        index 571316a..87dbeab 100644
+        @@ -39,7 +43,7 @@
+          kern_return_t
+          is_io_service_open_extended(
+          	io_object_t _service,
+        -@@ -4353,7 +4383,7 @@ is_io_service_open_extended(
+        +@@ -4353,7 +4387,7 @@ is_io_service_open_extended(
+          	}
+          
+          #if CONFIG_MACF
+        @@ -48,7 +52,7 @@
+          		return kIOReturnNotPermitted;
+          	}
+          #endif
+        -@@ -4512,7 +4542,9 @@ is_io_service_open_extended(
+        +@@ -4512,7 +4546,9 @@ is_io_service_open_extended(
+          				res = kIOReturnNotPrivileged;
+          			}
+          #if CONFIG_MACF
+        @@ -59,7 +63,7 @@
+          				IOLog("IOUC %s failed MACF in process %s\n",
+          				    client->getMetaClass()->getClassName(), creatorNameCStr);
+          				res = kIOReturnNotPermitted;
+        -@@ -4520,6 +4552,7 @@ is_io_service_open_extended(
+        +@@ -4520,6 +4556,7 @@ is_io_service_open_extended(
+          #endif
+          
+          			if ((kIOReturnSuccess == res)
         --- a/ios27/source/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch
         +++ b/ios27/source/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch
-        @@ -8,7 +8,7 @@ index 206fd50f..d0111c12 100644
+        @@ -2,13 +2,13 @@
+         index 206fd50f..d0111c12 100644
+         --- a/iokit/Kernel/IOUserClient.cpp
+         +++ b/iokit/Kernel/IOUserClient.cpp
+        -@@ -4373,6 +4373,36 @@ is_io_service_set_authorization_id(
+        +@@ -4373,6 +4373,40 @@ is_io_service_set_authorization_id(
+          }
+          
           /* Routine io_service_open_ndr */
          +/*
          + * The native GPU driver names, by the property NativeSandboxGrantProcess on its accelerator service, the processes (a comma-separated list of
@@ -516,7 +553,7 @@ jobs:
          + * sandbox's verdict: the original profiles name no class of that driver. Nothing else is affected.
          + */
          +extern "C" void proc_selfname(char * buf, int size);
-        @@ -26,6 +26,10 @@ index 206fd50f..d0111c12 100644
+        @@ -26,6 +26,10 @@
          +		while (at[length] && at[length] != ',') {
          +			++length;
          +		}
@@ -527,7 +564,63 @@ jobs:
          +		/* A process name holds 16 characters, so a longer entry is compared by its first 16. */
          +		if (length && 0 == strncmp(name, at, length < sizeof(name) - 1 ? length : sizeof(name) - 1)
          +		    && (length >= sizeof(name) - 1 || name[length] == 0)) {
+        @@ -39,7 +43,7 @@
+          kern_return_t
+          is_io_service_open_extended(
+          	io_object_t _service,
+        -@@ -4401,7 +4431,7 @@ is_io_service_open_extended(
+        +@@ -4401,7 +4435,7 @@ is_io_service_open_extended(
+          	}
+          
+          #if CONFIG_MACF
+        @@ -48,7 +52,7 @@
+          		return kIOReturnNotPermitted;
+          	}
+          #endif
+        -@@ -4560,7 +4590,9 @@ is_io_service_open_extended(
+        +@@ -4560,7 +4594,9 @@ is_io_service_open_extended(
+          				res = kIOReturnNotPrivileged;
+          			}
+          #if CONFIG_MACF
+        @@ -59,7 +63,7 @@
+          				IOLog("IOUC %s failed MACF in process %s\n",
+          				    client->getMetaClass()->getClassName(), creatorNameCStr);
+          				res = kIOReturnNotPermitted;
+        -@@ -4568,6 +4600,7 @@ is_io_service_open_extended(
+        +@@ -4568,6 +4604,7 @@ is_io_service_open_extended(
+          #endif
+          
+          			if ((kIOReturnSuccess == res)
         PATCH
+        python3 - "$DEVICE" <<'PY'
+        import re, sys
+        from pathlib import Path
+        dev = Path(sys.argv[1])
+        HUNK = re.compile(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@')
+        for rel in ('ios27/source/patches/xnu/zzw-native-adreno-sandbox-grant.patch',
+                    'ios27/source/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch'):
+            lines = (dev / rel).read_text().splitlines()
+            i = 0; hunks = 0; shift = 0
+            while i < len(lines):
+                m = HUNK.match(lines[i])
+                if not m:
+                    i += 1
+                    continue
+                j = i + 1
+                while j < len(lines) and not lines[j].startswith('@@ ') and not lines[j].startswith('diff --git '):
+                    j += 1
+                body = lines[i + 1:j]
+                ctx = sum(1 for l in body if l.startswith(' ') or l == '')
+                oc = ctx + sum(1 for l in body if l.startswith('-'))
+                nc = ctx + sum(1 for l in body if l.startswith('+'))
+                assert oc == int(m.group(2) or 1) and nc == int(m.group(4) or 1), (rel, lines[i], oc, nc)
+                assert int(m.group(3)) == int(m.group(1)) + shift, (rel, lines[i], shift)
+                shift += nc - oc
+                hunks += 1
+                i = j
+            assert hunks == 4, (rel, hunks)
+        print('inner patch hunk headers validated for both zzw-native-adreno-sandbox-grant.patch files')
+        PY
         grep -q 'names every process' "$DEVICE/ios27/source/patches/xnu/zzw-native-adreno-sandbox-grant.patch"
         grep -q 'names every process' "$DEVICE/ios27/source/patches/xnu-12377/zzw-native-adreno-sandbox-grant.patch"
         grep -q 'length == 1' "$DEVICE/ios27/source/patches/xnu/zzw-native-adreno-sandbox-grant.patch"
@@ -1041,6 +1134,290 @@ jobs:
         path: work/UniXNU
         fetch-depth: 1
         token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
+    - name: Apply UI geometry fix (upstream 86d84f33 + compact island identity)
+      run: |
+        set -euo pipefail
+        git -C "$DEVICE" apply --whitespace=nowarn <<'PATCH'
+        --- a/package/MarbleScreenGeometry.m
+        +++ b/package/MarbleScreenGeometry.m
+        @@ -1,9 +1,11 @@
+         // SPDX-License-Identifier: MIT
+         #import <Foundation/Foundation.h>
+        +#include <CoreGraphics/CGAffineTransform.h>
+         #include <CoreGraphics/CGGeometry.h>
+         #include <math.h>
+         #include <objc/message.h>
+         #include <objc/runtime.h>
+        +#include <stdlib.h>
+         #include <string.h>
+         #include "MarbleScreenGeometry.h"
+         #include "MarbleScreenGeometryProfile.h"
+        @@ -25,6 +27,12 @@
+                 size = CGSizeMake(MARBLE_UI_ZOOMED_WIDTH, MARBLE_UI_ZOOMED_HEIGHT);
+             return ((id (*)(id, SEL, NSUInteger, id, CGSize))originalZoomMode)(
+                 self, selector, option, name, size);
+        +}
+        +
+        +static BOOL matchesPanelDimensions(double shortSide, double longSide, double width, double height)
+        +{
+        +    return fabs(shortSide - fmin(width, height)) < 0.5 &&
+        +           fabs(longSide - fmax(width, height)) < 0.5;
+         }
+         
+         static BOOL panelScreen(id screen)
+        @@ -38,8 +46,9 @@
+                 bounds.size = ((CGSize (*)(id, SEL))objc_msgSend)(configuration, sel_registerName("pixelSize"));
+             double shortSide = fmin(bounds.size.width, bounds.size.height);
+             double longSide = fmax(bounds.size.width, bounds.size.height);
+        -    return fabs(shortSide - MARBLE_UI_NATIVE_WIDTH) < 0.5 &&
+        -           fabs(longSide - MARBLE_UI_NATIVE_HEIGHT) < 0.5;
+        +    return matchesPanelDimensions(shortSide, longSide, MARBLE_UI_NATIVE_WIDTH, MARBLE_UI_NATIVE_HEIGHT) ||
+        +           matchesPanelDimensions(shortSide, longSide, MARBLE_UI_STANDARD_WIDTH, MARBLE_UI_STANDARD_HEIGHT) ||
+        +           matchesPanelDimensions(shortSide, longSide, MARBLE_UI_ZOOMED_WIDTH, MARBLE_UI_ZOOMED_HEIGHT);
+         }
+         
+         static NSInteger screenType(id self, SEL selector)
+        @@ -54,6 +63,7 @@
+             return type;
+         }
+         
+        +
+         static void ensureDensity(id self, SEL selector)
+         {
+             if (!panelScreen(self)) {
+        @@ -64,9 +74,9 @@
+             CGFloat nativeScale = ((CGFloat (*)(id, SEL))objc_msgSend)(self, sel_registerName("nativeScale"));
+             if (!(scale > 0)) scale = MARBLE_UI_DISPLAY_SCALE;
+             if (!(nativeScale > 0)) nativeScale = MARBLE_UI_DISPLAY_SCALE;
+        -    // UIKeyboardDockView uses this physical measurement for button placement
+        -    // and touch regions. The panel dimensions supply it before Gestalt's cache.
+        -    CGFloat inch = MARBLE_UI_PIXELS_PER_INCH / scale;
+        +    // UIKeyboardDockView and Dynamic Type density queries use nativeScale so
+        +    // Standard (375pt) and Display Zoom (320pt) scale consistently.
+        +    CGFloat inch = MARBLE_UI_PIXELS_PER_INCH / nativeScale;
+             CGFloat millimeter = MARBLE_UI_PIXELS_PER_INCH / (25.4 * nativeScale);
+             memcpy((uint8_t *)(void *)self + ivar_getOffset(pointsPerInchCache), &inch, sizeof(inch));
+             memcpy((uint8_t *)(void *)self + ivar_getOffset(pointsPerMillimeterCache), &millimeter, sizeof(millimeter));
+        @@ -137,9 +147,10 @@
+         
+         static MarbleEdgeInsets peripheryInsets(id self, SEL selector)
+         {
+        +    MarbleEdgeInsets native = ((MarbleEdgeInsets (*)(id, SEL))originalPeripheryInsets)(self, selector);
+             if (panelScreen(self))
+        -        return (MarbleEdgeInsets){sensorTop() + sensorSize().height, 0, 0, 0};
+        -    return ((MarbleEdgeInsets (*)(id, SEL))originalPeripheryInsets)(self, selector);
+        +        return (MarbleEdgeInsets){2.0 * sensorTop() + sensorSize().height, native.left, native.bottom, native.right};
+        +    return native;
+         }
+         
+         static CGRect interSensor(id self, SEL selector)
+        @@ -163,8 +174,18 @@
+         {
+             id native = ((id (*)(id, SEL))originalEdgeInfo)(self, selector);
+             id info = [[native copy] autorelease];
+        +    // Symmetric top/bottom margin around the slim sensor pill (2*sensorTop + sensorHeight)
+        +    // places status bar text center at (sensorTop + sensorHeight/2), dead-level with the pill.
+        +    CGFloat top = 2.0 * sensorTop() + sensorSize().height;
+        +    id oldPeriphery = ((id (*)(id, SEL))objc_msgSend)(native, sel_registerName("peripheryInsets"));
+        +    CGFloat pLeft = 0, pBottom = 0, pRight = 0;
+        +    if (oldPeriphery) {
+        +        pLeft = ((CGFloat (*)(id, SEL))objc_msgSend)(oldPeriphery, sel_registerName("leftInset"));
+        +        pBottom = ((CGFloat (*)(id, SEL))objc_msgSend)(oldPeriphery, sel_registerName("bottomInset"));
+        +        pRight = ((CGFloat (*)(id, SEL))objc_msgSend)(oldPeriphery, sel_registerName("rightInset"));
+        +    }
+             ((void (*)(id, SEL, id))objc_msgSend)(info, sel_registerName("setPeripheryInsets:"),
+        -        insetWrapper(sensorTop() + sensorSize().height, 0, 0, 0));
+        +        insetWrapper(top, pLeft, pBottom, pRight));
+             return info;
+         }
+         
+        @@ -200,8 +221,67 @@
+             Method method = classMethod ? class_getClassMethod(cls, sel_registerName(selector)) :
+                                          class_getInstanceMethod(cls, sel_registerName(selector));
+             if (!method || method_getImplementation(method) == replacement) return;
+        -    *original = method_getImplementation(method);
+        +    if (original) *original = method_getImplementation(method);
+             method_setImplementation(method, replacement);
+        +}
+        +
+        +static IMP originalScreenNativeScale, originalEffectiveScale, originalEffectiveScaleTransform;
+        +static IMP originalDynamicSetupContainer, originalDynamicAvoidanceUpdated;
+        +static _Thread_local int statusBarNativeScaleOverride;
+        +
+        +static CGFloat screenNativeScale(id self, SEL selector)
+        +{
+        +    CGFloat nativeScale = ((CGFloat (*)(id, SEL))originalScreenNativeScale)(self, selector);
+        +    if (statusBarNativeScaleOverride > 0 && panelScreen(self)) {
+        +        CGFloat scale = ((CGFloat (*)(id, SEL))objc_msgSend)(self, sel_registerName("_scale"));
+        +        // DynamicSplit was only designed for nativeScale == scale (e.g. 3.0 == 3.0).
+        +        // In Standard mode (2.88 < 3.0), normalizing _nativeScale to _scale inside
+        +        // STUIStatusBar eliminates the 360pt vs 375pt width/scale mismatch between
+        +        // Home Screen, apps, and Control Center compact/expanded status bars.
+        +        if (scale > 0 && nativeScale > 0 && nativeScale < scale)
+        +            return scale;
+        +    }
+        +    return nativeScale;
+        +}
+        +
+        +static CGFloat statusBarEffectiveScale(id self, SEL selector, Class cls, id screen)
+        +{
+        +    statusBarNativeScaleOverride++;
+        +    CGFloat result = ((CGFloat (*)(id, SEL, Class, id))originalEffectiveScale)(self, selector, cls, screen);
+        +    statusBarNativeScaleOverride--;
+        +    return result;
+        +}
+        +
+        +static CGAffineTransform statusBarEffectiveScaleTransform(id self, SEL selector)
+        +{
+        +    statusBarNativeScaleOverride++;
+        +    CGAffineTransform result = ((CGAffineTransform (*)(id, SEL))originalEffectiveScaleTransform)(self, selector);
+        +    statusBarNativeScaleOverride--;
+        +    return result;
+        +}
+        +
+        +static id dynamicSplitSetupContainer(id self, SEL selector, id containerView)
+        +{
+        +    statusBarNativeScaleOverride++;
+        +    id result = ((id (*)(id, SEL, id))originalDynamicSetupContainer)(self, selector, containerView);
+        +    statusBarNativeScaleOverride--;
+        +    return result;
+        +}
+        +
+        +static void dynamicSplitAvoidanceUpdated(id self, SEL selector, CGRect oldFrame, id settings, NSUInteger options)
+        +{
+        +    if ((options & 1) && [self respondsToSelector:sel_registerName("statusBar")]) {
+        +        id sb = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("statusBar"));
+        +        if (sb && [sb respondsToSelector:sel_registerName("avoidanceFrame")]) {
+        +            CGRect current = ((CGRect (*)(id, SEL))objc_msgSend)(sb, sel_registerName("avoidanceFrame"));
+        +            if (current.size.width <= 120.0)
+        +                options &= ~(NSUInteger)1;
+        +        }
+        +    }
+        +    statusBarNativeScaleOverride++;
+        +    ((void (*)(id, SEL, CGRect, id, NSUInteger))originalDynamicAvoidanceUpdated)(
+        +        self, selector, oldFrame, settings, options);
+        +    statusBarNativeScaleOverride--;
+         }
+         
+         static void installLayoutConsumers(void)
+        @@ -209,6 +289,7 @@
+             if (__atomic_exchange_n(&integrations, 1, __ATOMIC_ACQUIRE)) return;
+             replaceMethod("DBSDisplayZoomMode", "initWithDisplayZoomOption:localizedName:size:",
+                           NO, (IMP)zoomMode, &originalZoomMode);
+        +    replaceMethod("UIScreen", "_nativeScale", NO, (IMP)screenNativeScale, &originalScreenNativeScale);
+             replaceMethod("UIScreen", "_displayCornerRadius", NO, (IMP)cornerRadius, &originalCornerRadius);
+             replaceMethod("UIScreen", "_displayCornerRadiusIgnoringZoom", NO, (IMP)cornerRadius, &originalCornerIgnoringZoom);
+             replaceMethod("UIScreen", "_exclusionArea", NO, (IMP)exclusionArea, &originalExclusionArea);
+        @@ -225,6 +306,15 @@
+                           (IMP)apertureInset, &originalApertureInset);
+             replaceMethod("SBUISystemApertureLayoutMetrics", "_deviceNativeScreenSizeInPoints", YES,
+                           (IMP)apertureCanvas, &originalApertureCanvas);
+        +    replaceMethod("STUIStatusBar", "_effectiveScaleForVisualProviderClass:targetScreen:",
+        +                  YES, (IMP)statusBarEffectiveScale, &originalEffectiveScale);
+        +    replaceMethod("STUIStatusBar", "_effectiveScaleTransform",
+        +                  NO, (IMP)statusBarEffectiveScaleTransform, &originalEffectiveScaleTransform);
+        +    replaceMethod("STUIStatusBarVisualProvider_DynamicSplit", "setupInContainerView:",
+        +                  NO, (IMP)dynamicSplitSetupContainer, &originalDynamicSetupContainer);
+        +    replaceMethod("STUIStatusBarVisualProvider_DynamicSplit",
+        +                  "avoidanceFrameUpdatedFromFrame:withAnimationSettings:options:",
+        +                  NO, (IMP)dynamicSplitAvoidanceUpdated, &originalDynamicAvoidanceUpdated);
+             __atomic_store_n(&integrations, 0, __ATOMIC_RELEASE);
+         }
+         
+        --- a/scripts/marble_display_geometry.py
+        +++ b/scripts/marble_display_geometry.py
+        @@ -24,10 +24,20 @@
+                         native_points_scale=native_scale)
+         
+         
+        +# Each OS build compiles the screen category of its own identity profile.  The
+        +# iOS 27 candidate runs the 24B119 profile, which is not the iOS 18.7.11 table.
+        +IDENTITY_PROFILES = {
+        +    'ios18': 'profiles/ios-18.7.11-22H384.toml',
+        +    'ios27': 'profiles/os/ios-27.2-24B119/profile.toml',
+        +}
+        +
+        +
+         def write_ui_header(path, target):
+             display = display_geometry()
+        -    identity = tomllib.loads((DEVICE / 'profiles/ios-18.7.11-22H384.toml').read_text())['ui_identity']
+        -    category = identity['screen_category'] if target == 'ios18' else -1
+        +    identity_profile = IDENTITY_PROFILES.get(target)
+        +    identity = (tomllib.loads((DEVICE / identity_profile).read_text())['ui_identity']
+        +                if identity_profile else None)
+        +    category = identity['screen_category'] if identity else -1
+             layout = tomllib.loads((DEVICE / 'profiles/marble-display.toml').read_text())['layout']
+             native_scale = display['width_pixels'] / layout['logical_width']
+             path.write_text(f'''// Generated from the device display and OS identity profiles.
+        --- a/scripts/build_ios27_runtime.py
+        +++ b/scripts/build_ios27_runtime.py
+        @@ -248,8 +248,9 @@
+             turnip = bundle / 'libvulkan_freedreno.dylib'
+             turnip_hash = sha256(turnip)
+             library = bundle / 'MarblePhoneUI.dylib'
+        -    # D84 screen category (11) retained for the rendered phone UI geometry.
+        -    write_ui_header(output / 'MarbleScreenGeometryProfile.h', 'ios18')
+        +    # Screen category 11 comes from the 24B119 ui_identity (not the iOS 18
+        +    # profile); the rendered phone UI still targets the 375-point standard canvas.
+        +    write_ui_header(output / 'MarbleScreenGeometryProfile.h', 'ios27')
+             run('xcrun', 'clang', '-target', IOS27_TARGET, '-isysroot', iphoneos_sdk(),
+                 '-O2', '-Wall', '-Wextra', '-Werror', '-fno-objc-arc', '-dynamiclib',
+                 '-I', output, REPO / 'package/MarblePhoneUI.m',
+        --- a/profiles/os/ios-27.2-24B119/profile.toml
+        +++ b/profiles/os/ios-27.2-24B119/profile.toml
+        @@ -123,11 +123,14 @@
+         "name" = "iPhone 15 Pro Max"
+         "target_type" = "D84"
+         "hardware_model" = "D84AP"
+        -"artwork_device_subtype" = 2796
+        +# The 1080x2400 panel renders a 375pt standard canvas: advertise the compact
+        +# Dynamic Island (2556) metrics instead of the 430pt Pro Max (2796) set.
+        +"artwork_device_subtype" = 2556
+         "screen_category" = 11
+         "compatible_device_fallback" = "iPhone15,3"
+         "generation" = 1602
+        -"large_format_phone" = true
+        +# The 375pt family is not the 430pt large-format phone layout.
+        +"large_format_phone" = false
+         "island_notch_location" = 144
+         "chrome_identifier" = "com.apple.dt.devicekit.chrome.phone8"
+         "oled_display" = true
+        --- a/ios27/source/profiles/os/ios-27.2-24B119/profile.toml
+        +++ b/ios27/source/profiles/os/ios-27.2-24B119/profile.toml
+        @@ -123,11 +123,14 @@
+         "name" = "iPhone 15 Pro Max"
+         "target_type" = "D84"
+         "hardware_model" = "D84AP"
+        -"artwork_device_subtype" = 2796
+        +# The 1080x2400 panel renders a 375pt standard canvas: advertise the compact
+        +# Dynamic Island (2556) metrics instead of the 430pt Pro Max (2796) set.
+        +"artwork_device_subtype" = 2556
+         "screen_category" = 11
+         "compatible_device_fallback" = "iPhone15,3"
+         "generation" = 1602
+        -"large_format_phone" = true
+        +# The 375pt family is not the 430pt large-format phone layout.
+        +"large_format_phone" = false
+         "island_notch_location" = 144
+         "chrome_identifier" = "com.apple.dt.devicekit.chrome.phone8"
+         "oled_display" = true
+        --- a/profiles/runtime/ios27-24B119/target.json
+        +++ b/profiles/runtime/ios27-24B119/target.json
+        @@ -71,7 +71,7 @@
+           },
+           "ui": {
+             "screen_category": 11,
+        -    "identity_source": "profiles/ios-18.7.11-22H384.toml [ui_identity] (D84 spoof retained for 27.2)",
+        +    "identity_source": "profiles/os/ios-27.2-24B119/profile.toml [ui_identity] (D84 spoof retained for 27.2; compact 2556 / non-large-format artwork for the 375pt canvas)",
+             "compiler_target": "arm64e-apple-ios27.0"
+           },
+           "tunings": {
+        PATCH
+        grep -q 'nativeScale' "$DEVICE/package/MarbleScreenGeometry.m"
+        grep -q '"artwork_device_subtype" = 2556' "$DEVICE/profiles/os/ios-27.2-24B119/profile.toml"
+        grep -q '"large_format_phone" = false' "$DEVICE/profiles/os/ios-27.2-24B119/profile.toml"
+        grep -q "'ios27'" "$DEVICE/scripts/build_ios27_runtime.py"
+        echo 'UI geometry fix applied (upstream 86d84f33 status bar scale + compact island identity 2556)'
     - name: Check macOS SDK and AEA support
       run: |
         set -euo pipefail
