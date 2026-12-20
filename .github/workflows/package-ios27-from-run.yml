@@ -1,4 +1,4 @@
-name: Package marble iOS 27.2 from existing artifacts
+name: Package marble iOS 27.2 from existing artifacts (Data seed)
 on:
   workflow_dispatch:
     inputs:
@@ -13,18 +13,27 @@ on:
         default: port/ios27.2-marble
         type: string
       build_run_id:
-        description: Run id whose kernel and gpu artifacts are reused
-        required: false
+        description: Run id whose kernel and gpu artifacts are reused (e.g. 50587662688)
+        required: true
         default: ''
         type: string
       publish_install_windows:
         description: Publish decrypted OS/SystemOS install windows to the rolling GitHub Release
         required: true
-        default: 'true'
+        default: true
+        type: boolean
+      data_seed_source:
+        description: >-
+          Data seed source. os_skeleton generates a first-install 64 GiB APFS
+          Data seed from the mounted OS /private/var skeleton (official
+          make-data-seed --skip-setup equivalent); private reuses
+          $IOS27_PRIVATE_INPUTS_URL data/Data.rdisk + seed.json.
+        required: true
+        default: os_skeleton
         type: choice
         options:
-        - 'true'
-        - 'false'
+        - os_skeleton
+        - private
 permissions:
   contents: write
   actions: read
@@ -41,6 +50,7 @@ jobs:
       OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble/ios27_24B119
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      KERNEL_ARTIFACT: marble-ios27-kernel-${{ github.run_id }}
     steps:
     - name: Check out source
       uses: actions/checkout@v4
@@ -341,12 +351,18 @@ jobs:
       env:
         IOS27_PRIVATE_INPUTS_URL: ${{ secrets.IOS27_PRIVATE_INPUTS_URL }}
         IOS27_PRIVATE_INPUTS_TOKEN: ${{ secrets.IOS27_PRIVATE_INPUTS_TOKEN }}
+        DATA_SEED_SOURCE: ${{ inputs.data_seed_source }}
       run: |
         set -euo pipefail
+        DATA_SEED_SOURCE="${DATA_SEED_SOURCE:-os_skeleton}"
         PRIVATE="$RUNNER_TEMP/ios27-private-inputs"
         mkdir -p "$PRIVATE/data"
         if [[ -z "${IOS27_PRIVATE_INPUTS_URL:-}" ]]; then
-          echo 'IOS27_PRIVATE_INPUTS_URL not set; using generated empty Data seed.'
+          echo 'IOS27_PRIVATE_INPUTS_URL not set; private firmware/DSP/identity inputs are absent.'
+          if [[ "$DATA_SEED_SOURCE" == "private" ]]; then
+            echo 'data_seed_source=private requires IOS27_PRIVATE_INPUTS_URL with data/Data.rdisk and data/seed.json.' >&2
+            exit 1
+          fi
           exit 0
         fi
         archive="$RUNNER_TEMP/ios27-private-inputs.tar.gz"
@@ -356,7 +372,7 @@ jobs:
           curl --fail --location --retry 4 --retry-all-errors "$IOS27_PRIVATE_INPUTS_URL" -o "$archive"
         fi
         python3 - "$archive" "$PRIVATE" <<'PY'
-        import pathlib, sys, tarfile
+        import os, pathlib, sys, tarfile
         archive, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
         root.mkdir(parents=True, exist_ok=True)
         with tarfile.open(archive, 'r:gz') as bundle:
@@ -365,15 +381,1055 @@ jobs:
                 if not (root / item.name).resolve().is_relative_to(root) or not (item.isfile() or item.isdir()):
                     raise SystemExit(f'Unsafe bundle member: {item.name}')
             bundle.extractall(root, members=members)
-        required = ('data/Data.rdisk', 'data/seed.json')
-        missing = [name for name in required if not (root / name).is_file()]
-        if missing: raise SystemExit('Missing inputs: ' + ', '.join(missing))
+        if os.environ.get('DATA_SEED_SOURCE') == 'private':
+            required = ('data/Data.rdisk', 'data/seed.json')
+            missing = [name for name in required if not (root / name).is_file()]
+            if missing: raise SystemExit('Missing inputs: ' + ', '.join(missing))
+        else:
+            # Just log what the optional bundle carries; the Data seed is generated below.
+            print('Private bundle present:', ', '.join(sorted(p.name for p in root.iterdir())))
         PY
+    - name: Write Marble Data seed generator
+      run: |
+        set -euo pipefail
+        cat > "$RUNNER_TEMP/make-marble-data-seed.py" <<'SEED_PY'
+        #!/usr/bin/env python3
+        """Build the first-install APFS Data seed for Marble iOS 27.2 (24B119) without hdiutil.
+
+        Upstream's ios27/source/scripts/make-data-seed.py --skip-setup --gib 64 creates the
+        installation Data volume from the mounted OS volume's private/var tree with hdiutil and
+        the macOS APFS implementation.  CI has no writable APFS device, so this script does the
+        same thing with the repository's deterministic APFS image builder (scripts/mkapfs.py)
+        and DarwinBoot's DBRDISK1 packer (packed_ramdisk.py):
+
+          1. Materialise <os_mount>/private/var as a staging tree.  Staging IS the Data volume
+             root: its contents land at /private/var once the seed is mounted, so staging/mobile
+             becomes /private/var/mobile.  (Staging private/var/... would produce the broken
+             /private/var/private/var/... layout.)
+          2. Add the same directories and --skip-setup binary plists as upstream
+             make-data-seed.py, keeping the real skeleton's file contents, modes and symlinks;
+             staged_system_apps is excluded and /private/var/tmp is forced to 1777.  Directory
+             and file modes come from the mounted OS tree (macOS shows the real APFS modes);
+             symlink modes are recorded as 0755 (the OS volume's value) on every platform.
+          3. Record ownership in an mkapfs manifest.  Entries copied from the OS volume keep the
+             real owner/group and permission bits of the mounted volume's private/var skeleton
+             (0:0, 501:501, daemon ids such as wireless 25:25, networkd 24:24, db/lockdown
+             213:213, mobile/Library/ExternalAccessory 501:286, run 0:1), exactly as upstream's
+             copy preserves them.  The runner is not root, so the manifest - not the staging
+             tree - carries uid/gid.  Entries this script creates (the directories upstream
+             mkdir -p adds and the --skip-setup plists) are 501:501 for mobile/** and
+             containers/**, 0:0 otherwise, 0755 for directories, 0644 for plists; tmp stays
+             1777.  Upstream's `hdiutil attach -owners off` gives the desktop user 501 to the
+             freshly created entries (cross-device lessons in deliverables/cross-device-notes.md:
+             nuwa 99:99->501:501, elish root:root->501:501).
+          3b. --source-meta FILE is a WSL-test-only override.  os-private-var-meta.tsv records
+             the DMG's 7z -slt owner/mode for the 245 skeleton entries because 7z extraction
+             loses them (umask 022, dropped sticky bit, root-owned files).  CI never passes it:
+             there lstat() of the mounted read-only OS volume is the real device authority.
+          4. Build a sparse raw image with mkapfs.py in a scratch directory, pinning volume 0's
+             UUID to the identity recorded in profiles/marble-storage-24B119.json and adjusting
+             --slack until the container is exactly data_logical_bytes long.
+          5. Pack it with packed_ramdisk.pack() to <output_dir>/Data.rdisk and write seed.json.
+             seed.json "sha256" is the SHA-256 of the encoded Data.rdisk bytes, which is what
+             scripts/pack_ios27.py and scripts/root_control.py verify; the DBRDISK1 logical
+             identity from packed_ramdisk.inspect() is stored separately as "logical_sha256".
+
+        Only the Python standard library plus those two repository modules is required.  Nothing
+        outside <output_dir> and a temporary work directory is written.
+
+        Usage:
+          python3 gen_data_seed.py <os_mount> <output_dir> --build 24B119 --gib 64 \
+              [--mkapfs PATH] [--packed-ramdisk-dir PATH] [--profile PATH] \
+              [--work-dir DIR] [--source-meta FILE] [--force] [--keep-work]
+
+        <os_mount> is the mounted 24B119 OS volume (the directory containing sbin/launchd and
+        private/var); a private/var-only extracted tree also works.  --mkapfs and
+        --packed-ramdisk-dir fall back to MARBLE_MKAPFS / MARBLE_PACKED_RAMDISK_DIR and then to
+        paths relative to the script and the current directory (repo checkout layout).
+        """
+
+        from __future__ import annotations
+
+        import argparse
+        import hashlib
+        import importlib.util
+        import json
+        import os
+        from pathlib import Path
+        import plistlib
+        import re
+        import shutil
+        import stat
+        import struct
+        import subprocess
+        import sys
+        import tempfile
+        import time
+        import uuid
+
+        PAGE = 4096
+        DEFAULT_BUILD = '24B119'
+        DEFAULT_TARGET_BYTES = 68719476736
+        DEFAULT_VOLUME_UUID = '931BD214-5A94-47D4-828F-9B782A272D55'
+        VOLUME_NAME = 'Data'
+        MOBILE_UID = 501
+        MOBILE_GID = 501
+        # The old empty-seed workflow's starting point for --slack; only a guess, the loop below
+        # measures the real image and converges in a couple of mkapfs runs.
+        INITIAL_SLACK_GUESS = 29528
+        MAX_MKAPFS_ATTEMPTS = 24
+
+        # Same set and order as upstream ios27/source/scripts/make-data-seed.py --skip-setup.
+        SKIP_SETUP_DIRS = (
+            'keybags', 'mobile/tmp', 'tmp', 'run', 'containers/Bundle',
+            'containers/Data/System', 'containers/Shared/SystemGroup', 'containers/Temp',
+        )
+
+        # The exact upstream uuid helper in scripts/mkapfs.py (Container.uuid).  Only a private
+        # copy of mkapfs.py is patched so the Data volume UUID is an installation constant.
+        UUID_HELPER_OLD = (
+            '    def uuid(self, what):\n'
+            "        return hashlib.sha256((self.seed + what).encode()).digest()[:16]\n"
+        )
+        UUID_HELPER_NEW = (
+            '    def uuid(self, what):\n'
+            "        if what == 'volume 0':\n"
+            "            return bytes.fromhex('%(hex)s')\n"
+            "        return hashlib.sha256((self.seed + what).encode()).digest()[:16]\n"
+        )
+
+        MKAPFS_COUNTS_RE = re.compile(
+            r'volume 0 "Data": (\d+) files, (\d+) directories, (\d+) symbolic links, '
+            r'(\d+) blocks of data'
+        )
+        MKAPFS_TOTAL_RE = re.compile(r'blocks of 4096 bytes, (\d+) free')
+
+
+        def error(message):
+            print('error: ' + message, file=sys.stderr, flush=True)
+            raise SystemExit(1)
+
+
+        def note(message):
+            print('[data-seed] ' + message, file=sys.stderr, flush=True)
+
+
+        def script_directory():
+            try:
+                return Path(__file__).resolve().parent
+            except NameError:  # executed from a heredoc / exec without a __file__
+                return Path.cwd()
+
+
+        def sha256_file(path):
+            digest = hashlib.sha256()
+            with Path(path).open('rb') as stream:
+                for chunk in iter(lambda: stream.read(1 << 20), b''):
+                    digest.update(chunk)
+            return digest.hexdigest()
+
+
+        def first_file(candidates, what, hint):
+            for candidate in candidates:
+                candidate = Path(candidate).expanduser()
+                if candidate.is_file():
+                    return candidate.resolve()
+            error('cannot find %s; pass %s (or set MARBLE_%s). Tried:\n  %s' % (
+                what, hint, what.upper().replace('.PY', ''), '\n  '.join(str(c) for c in candidates)))
+
+
+        def resolve_mkapfs(explicit, base):
+            if explicit:
+                candidate = Path(explicit).expanduser()
+                if candidate.is_dir():
+                    candidate = candidate / 'mkapfs.py'
+                if not candidate.is_file():
+                    error('--mkapfs %s is not a file (or a directory containing mkapfs.py)' % explicit)
+                return candidate.resolve()
+            candidates = []
+            if os.environ.get('MARBLE_MKAPFS'):
+                candidates.append(Path(os.environ['MARBLE_MKAPFS']))
+            candidates += [
+                base / 'mkapfs.py',
+                base.parent / 'scripts' / 'mkapfs.py',
+                Path.cwd() / 'scripts' / 'mkapfs.py',
+                Path.cwd() / 'mkapfs.py',
+            ]
+            return first_file(candidates, 'mkapfs.py', '--mkapfs PATH')
+
+
+        def resolve_packed_ramdisk(explicit, base):
+            candidates = []
+            if os.environ.get('MARBLE_PACKED_RAMDISK_DIR'):
+                candidates.append(Path(os.environ['MARBLE_PACKED_RAMDISK_DIR']))
+            candidates += [
+                base / 'packed_ramdisk.py',
+                base / 'Test' / 'packed_ramdisk.py',
+                base / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
+                base.parent / 'packed_ramdisk.py',
+                base.parent / 'Test' / 'packed_ramdisk.py',
+                base.parent / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
+                base.parent / 'ios27' / 'sources' / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
+                base.parent / 'ios27' / 'source' / 'drivers' / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
+                base.parent / 'drivers' / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
+                Path.cwd() / 'packed_ramdisk.py',
+                Path.cwd() / 'ios27' / 'sources' / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
+                Path.cwd() / 'ios27' / 'source' / 'drivers' / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
+                Path.cwd() / 'drivers' / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
+            ]
+            if explicit:
+                candidate = Path(explicit).expanduser()
+                if candidate.is_dir():
+                    for sub in (candidate / 'packed_ramdisk.py', candidate / 'Test' / 'packed_ramdisk.py'):
+                        if sub.is_file():
+                            return sub.resolve()
+                    error('--packed-ramdisk-dir %s does not contain packed_ramdisk.py' % explicit)
+                if not candidate.is_file():
+                    error('--packed-ramdisk-dir %s is not a file or directory' % explicit)
+                return candidate.resolve()
+            expanded = []
+            for candidate in candidates:
+                candidate = Path(candidate).expanduser()
+                if candidate.is_dir():
+                    candidate = candidate / 'packed_ramdisk.py'
+                expanded.append(candidate)
+            return first_file(expanded, 'packed_ramdisk.py', '--packed-ramdisk-dir PATH')
+
+
+        def load_packed_ramdisk(path):
+            spec = importlib.util.spec_from_file_location('marble_packed_ramdisk', str(path))
+            if spec is None or spec.loader is None:
+                error('cannot import packed_ramdisk from %s' % path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            for name in ('pack', 'inspect', 'regions', 'data_ranges'):
+                if not hasattr(module, name):
+                    error('%s does not look like packed_ramdisk.py (no %s)' % (path, name))
+            return module
+
+
+        def load_profile(explicit, build, base):
+            """Return (profile dict or None, path or None). The built-in defaults apply if absent."""
+            if explicit:
+                path = Path(explicit).expanduser()
+                if not path.is_file():
+                    error('--profile %s does not exist' % explicit)
+                path = path.resolve()
+            else:
+                candidates = [
+                    base.parent / 'profiles' / ('marble-storage-%s.json' % build),
+                    base / 'profiles' / ('marble-storage-%s.json' % build),
+                    Path.cwd() / 'profiles' / ('marble-storage-%s.json' % build),
+                ]
+                path = next((candidate for candidate in candidates if candidate.is_file()), None)
+                if path is None:
+                    return None, None
+                path = path.resolve()
+            try:
+                profile = json.loads(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError) as exc:
+                error('cannot read profile %s: %s' % (path, exc))
+            if profile.get('build') not in (None, build):
+                error('profile %s is for build %r, not --build %r' % (path, profile.get('build'), build))
+            if not isinstance(profile.get('data_logical_bytes'), int) or profile['data_logical_bytes'] <= 0:
+                error('profile %s has no positive integer data_logical_bytes' % path)
+            try:
+                uuid.UUID(str(profile['data_volume_uuid']))
+            except (KeyError, ValueError):
+                error('profile %s has no valid data_volume_uuid' % path)
+            return profile, path
+
+
+        # ---------------------------------------------------------------------------- staging tree
+
+        def load_source_meta(path):
+            """Parse os-private-var-meta.tsv (test-only --source-meta): rel -> owner/mode."""
+            meta = {}
+            for number, raw in enumerate(Path(path).read_text(encoding='utf-8').splitlines(), 1):
+                if not raw.strip():
+                    continue
+                fields = raw.split('\t')
+                if len(fields) != 7:
+                    error('%s:%d: expected 7 tab-separated fields' % (path, number))
+                rel, kind, mode_text, uid, gid, size, link = fields
+                if kind not in ('dir', 'file', 'symlink'):
+                    error('%s:%d: bad kind %r' % (path, number, kind))
+                if rel in meta or rel.startswith('/') or rel.startswith('../'):
+                    error('%s:%d: bad or duplicate path %r' % (path, number, rel))
+                meta[rel] = dict(kind=kind, mode=int(mode_text, 8), uid=int(uid), gid=int(gid),
+                                 size=int(size), link=link)
+            if not meta:
+                error('--source-meta %s is empty' % path)
+            return meta
+
+
+        def copy_private_var(source, stage, source_meta=None):
+            """Copy <os_mount>/private/var contents to the staging root (the Data volume root).
+
+            Returns (stats, dir_modes, source_plan).  dir_modes maps directory rel -> chmod bits
+            to apply after all writes.  source_plan maps every copied rel -> {mode, uid, gid,
+            kind}: the ownership/mode the manifest must record.  Without --source-meta that plan
+            is the lstat() of the mounted OS tree (real device owners/modes, e.g. wireless
+            25:25).  With --source-meta (WSL test only) mode/uid/gid come from the TSV and are
+            validated against the extracted tree.  Symlink modes are pinned to 0755.
+
+            If a non-root runner cannot enter a daemon-owned directory (hdiutil attach with
+            owners on), the directory is still created from its lstat() metadata and recorded
+            in the manifest; its unreadable contents are omitted and the path is reported in
+            stats['unreadable_dirs'].  A file that cannot be read is skipped (not recorded in
+            the manifest) and reported in stats['unreadable_files'].  Both are warnings, not
+            errors: the official sudo path sees everything, this is only the degraded fallback.
+            """
+            stats = dict(directories=0, files=0, symlinks=0, special_skipped=0, bytes=0,
+                         excluded_staged_system_apps=0, special_names=[], size_notes=[],
+                         unreadable_dirs=[], unreadable_files=[])
+            dir_modes = {}
+            source_plan = {}
+            stage = Path(stage)
+            if any(stage.iterdir()):
+                error('staging directory %s is not empty' % stage)
+            for child in ('private', 'staged_system_apps'):
+                if (stage / child).exists() or (stage / child).is_symlink():
+                    error('staging path %s collides with %r' % (stage, child))
+
+            def plan_for(rel, kind, info, entry):
+                if source_meta is None:
+                    mode = stat.S_IFLNK | 0o755 if kind == 'symlink' else info.st_mode
+                    uid, gid = info.st_uid, info.st_gid
+                else:
+                    m = source_meta.get(rel)
+                    if m is None:
+                        error('--source-meta has no entry for copied path %r' % rel)
+                    if m['kind'] != kind:
+                        error('--source-meta says %r is %s but the OS tree has %s'
+                              % (rel, m['kind'], kind))
+                    mode = stat.S_IFMT(info.st_mode) | m['mode']
+                    uid, gid = m['uid'], m['gid']
+                    if kind == 'symlink' and os.readlink(entry.path) != m['link']:
+                        error('--source-meta symlink target for %r differs from the OS tree' % rel)
+                    if kind == 'file' and info.st_size != m['size']:
+                        # 7z -slt "Size" is stored size: for the decmpfs-compressed
+                        # .GlobalPreferences.plist it reports 89 while the logical/extracted
+                        # file is 190 bytes.  Only a smaller 7z size is acceptable.
+                        if m['size'] > info.st_size:
+                            error('--source-meta size for %r (%d) exceeds extracted size (%d)'
+                                  % (rel, m['size'], info.st_size))
+                        stats['size_notes'].append(
+                            '%s: 7z Size=%d (compressed storage), logical/extracted size=%d'
+                            % (rel, m['size'], info.st_size))
+                return dict(mode=mode, uid=uid, gid=gid, kind=kind)
+
+            def walk(src_dir, dst_dir, rel_prefix):
+                try:
+                    with os.scandir(src_dir) as iterator:
+                        entries = sorted(iterator, key=lambda entry: entry.name)
+                except PermissionError as exc:
+                    if not rel_prefix:
+                        error('cannot list source directory %s: %s' % (src_dir, exc))
+                    stats['unreadable_dirs'].append(rel_prefix)
+                    # A daemon-owned 0700/0750 dir is unreadable to a non-root runner but its
+                    # staging copy is ours, so keep it owner-rwx to let mkapfs.py walk it; the
+                    # manifest still records the real source mode/owner.
+                    plan = source_plan.get(rel_prefix)
+                    if plan is not None:
+                        dir_modes[rel_prefix] = stat.S_IMODE(plan['mode']) | 0o700
+                    note('warning: cannot list source directory %s (%s); staged as an empty '
+                         'directory with its source owner/mode' % (rel_prefix, exc))
+                    return
+                for entry in entries:
+                    rel = '%s/%s' % (rel_prefix, entry.name) if rel_prefix else entry.name
+                    if entry.is_dir(follow_symlinks=False):
+                        if entry.name == 'staged_system_apps':
+                            stats['excluded_staged_system_apps'] += 1
+                            continue
+                        info = entry.stat(follow_symlinks=False)
+                        item = plan_for(rel, 'dir', info, entry)
+                        (dst_dir / entry.name).mkdir()
+                        dir_modes[rel] = stat.S_IMODE(item['mode'])
+                        source_plan[rel] = item
+                        stats['directories'] += 1
+                        walk(entry.path, dst_dir / entry.name, rel)
+                    elif entry.is_symlink():
+                        info = entry.stat(follow_symlinks=False)
+                        item = plan_for(rel, 'symlink', info, entry)
+                        os.symlink(os.readlink(entry.path), dst_dir / entry.name)
+                        source_plan[rel] = item
+                        stats['symlinks'] += 1
+                    elif entry.is_file(follow_symlinks=False):
+                        info = entry.stat(follow_symlinks=False)
+                        item = plan_for(rel, 'file', info, entry)
+                        destination = dst_dir / entry.name
+                        try:
+                            shutil.copyfile(entry.path, destination)
+                        except PermissionError as exc:
+                            try:
+                                destination.unlink()
+                            except FileNotFoundError:
+                                pass
+                            stats['unreadable_files'].append(rel)
+                            note('warning: cannot read source file %s (%s); skipped' % (rel, exc))
+                            continue
+                        os.chmod(destination, stat.S_IMODE(item['mode']))
+                        source_plan[rel] = item
+                        stats['files'] += 1
+                        stats['bytes'] += info.st_size
+                    else:
+                        stats['special_skipped'] += 1
+                        if len(stats['special_names']) < 20:
+                            stats['special_names'].append(rel)
+
+            walk(Path(source), stage, '')
+            if source_meta is not None:
+                # Skipped files and the unknown contents of unreadable dirs are expected to be
+                # absent from source_plan: do not report them as stale --source-meta entries.
+                skipped = set(stats['unreadable_files'])
+                hidden = set()
+                for rel_dir in stats['unreadable_dirs']:
+                    prefix = rel_dir + '/'
+                    hidden.update(rel for rel in source_meta if rel.startswith(prefix))
+                unused = sorted(set(source_meta) - set(source_plan) - skipped - hidden)
+                if unused:
+                    error('--source-meta lists %d path(s) that were not copied from %s: %r'
+                          % (len(unused), source, unused[:8]))
+            return stats, dir_modes, source_plan
+
+
+        def ensure_layout(stage):
+            """Create the directories upstream make-data-seed.py always adds; return the new ones.
+
+            Every created component is chmod 0755 explicitly (independent of the runner umask).
+            """
+            if not (stage / 'mobile').is_dir() or (stage / 'mobile').is_symlink():
+                error('%s/mobile is missing or not a directory; not an iOS private/var tree?'
+                      % stage)
+            added = []
+            for rel in SKIP_SETUP_DIRS:
+                path = stage / rel
+                if path.is_symlink():
+                    error('%s is a symlink; refusing to write through it' % rel)
+                if path.exists():
+                    if not path.is_dir():
+                        error('%s exists but is not a directory' % rel)
+                    continue
+                missing = []
+                parts = rel.split('/')
+                for index in range(1, len(parts) + 1):
+                    sub = '/'.join(parts[:index])
+                    candidate = stage / sub
+                    if candidate.is_symlink():
+                        error('%s is a symlink; refusing to write through it' % sub)
+                    if not candidate.exists():
+                        missing.append(sub)
+                path.mkdir(parents=True, exist_ok=True)
+                for sub in missing:
+                    os.chmod(stage / sub, 0o755)
+                    added.append(sub)
+            return added
+
+
+        def apply_dir_modes(stage, dir_modes):
+            """Apply source directory modes last (deepest first) so read-only dirs do not block writes."""
+            for rel in sorted(dir_modes, key=lambda name: name.count('/'), reverse=True):
+                os.chmod(stage / rel, dir_modes[rel])
+
+
+        def skip_setup_merges(build):
+            """(home, plist name, values) exactly as upstream make-data-seed.py --skip-setup."""
+            merges = [
+                ('mobile', 'com.apple.purplebuddy', dict(
+                    SetupDone=True, SetupFinishedAllSteps=True, SetupVersion=11,
+                    daemonizeNeedsToRun=False)),
+                ('mobile', 'com.apple.purplebuddy.notbackedup', {name: False for name in (
+                    'ShouldRunDiagnosticsMiniBuddy', 'ShouldRunHSA2MiniBuddy',
+                    'ShouldRunKeychainSyncMiniBuddy', 'ShouldRunMesaMiniBuddy',
+                    'ShouldRunPaymentMiniBuddy', 'ShouldRunStandardMiniBuddy',
+                    'SilentICDPUpgrade')}),
+                ('mobile', 'com.apple.managedconfiguration.notbackedup', dict(
+                    LockdownActivationIndicatesCloudConfigurationAvailable=False)),
+                ('mobile', 'com.apple.springboard', dict(
+                    BKNoWatchdogs=True, FBLaunchWatchdogExceptions={'com.apple.purplebuddy': 100.0},
+                    MCForceShowCloudConfigurationUI=False)),
+                ('mobile', 'com.apple.migration', dict(
+                    LastSystemVersion=build,
+                    DMUserDataDisposition=dict(SyntheticDidUpgrade=False, buildVersion=build))),
+            ]
+            # The CA keys are unconditional in upstream make-data-seed.py (not gated by --skip-setup).
+            for home in ('root', 'mobile'):
+                for name in ('backboardd', '.GlobalPreferences'):
+                    merges.append((home, name, dict(
+                        CAEnableDeepFramebuffer=False, CAEnableFramebufferCompression=False,
+                        CAEnableIOSurfaceCompression=False)))
+            return merges
+
+
+        def merge_plist(path, values):
+            """Merge values into a plist; return whether a new file was created.
+
+            Existing plists keep the source owner/mode (e.g. root:wheel 0644, mobile 0600):
+            only the merged values change.  New plists get 0644 and default ownership.
+            """
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.is_symlink():
+                error('refusing to replace preference symlink %s' % path)
+            existed = path.is_file()
+            if existed:
+                mode = stat.S_IMODE(path.stat().st_mode)
+                path.chmod(mode | 0o200)  # staging copy is ours; make read-only source modes writable
+                try:
+                    content = plistlib.loads(path.read_bytes())
+                except Exception as exc:
+                    error('cannot parse existing preference %s: %s' % (path, exc))
+                if not isinstance(content, dict):
+                    error('existing preference %s is not a dictionary plist' % path)
+            else:
+                mode = 0o644
+                content = {}
+            content.update(values)
+            path.write_bytes(plistlib.dumps(content, fmt=plistlib.FMT_BINARY))
+            path.chmod(mode)
+            return not existed
+
+
+        def merge_skip_setup(stage, build):
+            """Merge upstream's --skip-setup values; return (rel, values, existed, mode) rows."""
+            merged = []
+            for home, name, values in skip_setup_merges(build):
+                rel = '%s/Library/Preferences/%s.plist' % (home, name)
+                created = merge_plist(stage / rel, values)
+                mode = stat.S_IMODE((stage / rel).stat().st_mode)
+                merged.append((rel, values, not created, mode))
+            return merged
+
+
+        def verify_skip_setup(stage, merged):
+            for rel, values, existed, mode in merged:
+                path = stage / rel
+                if not path.is_file():
+                    error('skip-setup preference %s was not written' % rel)
+                content = plistlib.loads(path.read_bytes())
+                if not isinstance(content, dict):
+                    error('%s is not a dictionary plist' % rel)
+                for key, expected in values.items():
+                    if content.get(key) != expected:
+                        error('%s: %s is %r, expected %r' % (rel, key, content.get(key), expected))
+                actual = stat.S_IMODE(path.stat().st_mode)
+                if actual != mode:
+                    error('%s mode is %o, expected %o (%s)' % (
+                        rel, actual, mode, 'kept source mode' if existed else 'new plist'))
+
+
+        USER_OWNED_ROOTS = ('mobile', 'containers')
+
+
+        def user_owned(rel):
+            """True for mobile/** and containers/** (plus the directories themselves): 501:501."""
+            return any(rel == root or rel.startswith(root + '/') for root in USER_OWNED_ROOTS)
+
+
+        def default_owner(rel):
+            """Owner for entries the script creates: mobile/** and containers/** are 501:501."""
+            return (MOBILE_UID, MOBILE_GID) if user_owned(rel) else (0, 0)
+
+
+        def write_manifest(stage, manifest_path, source_plan=None):
+            """Emit `mode uid gid path` lines for every staged entry; return counts.
+
+            Entries copied from the OS volume (source_plan) keep the owner and permission bits
+            captured from the mounted volume -- 0:0, 501:501, and daemon ids such as wireless
+            25:25 / networkd 24:24 / db,lockdown 213:213 (lstat on CI; --source-meta on WSL).
+            Entries the script created (the upstream mkdir dirs + new --skip-setup plists) use
+            the upstream defaults: 501:501 under mobile/ and containers/, 0:0 otherwise.
+            """
+            source_plan = source_plan or {}
+            entries = []
+            stack = [stage]
+            while stack:
+                directory = stack.pop()
+                with os.scandir(directory) as iterator:
+                    for entry in iterator:
+                        rel = os.path.relpath(entry.path, stage).replace(os.sep, '/')
+                        info = entry.stat(follow_symlinks=False)
+                        entries.append((rel, info))
+                        if stat.S_ISDIR(info.st_mode):
+                            stack.append(entry.path)
+            entries.sort(key=lambda item: os.fsencode(item[0]))
+            counts = dict(files=0, directories=0, symlinks=0, bytes=0)
+            lines = []
+            for rel, info in entries:
+                rel_bytes = os.fsencode(rel)
+                if any(ch in rel_bytes for ch in (b'\t', b'\n', b'\r')):
+                    error('staging path %r contains a tab/newline; mkapfs manifest is line/tab based'
+                          % rel)
+                kind = stat.S_IFMT(info.st_mode)
+                source = source_plan.get(rel)
+                if source is not None:
+                    if stat.S_IFMT(source['mode']) != kind:
+                        error('staging entry %r changed type after it was copied' % rel)
+                    mode, uid, gid = source['mode'], source['uid'], source['gid']
+                else:
+                    mode = info.st_mode
+                    uid, gid = default_owner(rel)
+                if kind == stat.S_IFDIR:
+                    counts['directories'] += 1
+                elif kind == stat.S_IFREG:
+                    counts['files'] += 1
+                    counts['bytes'] += info.st_size
+                elif kind == stat.S_IFLNK:
+                    counts['symlinks'] += 1
+                    # Symlink mode bits are meaningless to APFS, but the host leaks them:
+                    # macOS reports 0755 for the OS volume's symlink (DMG metadata says
+                    # lrwxr-xr-x) while Linux/7z reports 0777.  Pin 0755 so a WSL test build
+                    # and a macOS CI build produce the same manifest (and APFS tree) bytes.
+                    mode = stat.S_IFLNK | 0o755
+                else:
+                    error('staging contains an unsupported file type: %r' % rel)
+                lines.append(b'%o\t%d\t%d\t%s\n' % (mode, uid, gid, rel_bytes))
+            with Path(manifest_path).open('wb') as stream:
+                stream.writelines(lines)
+            return counts
+
+
+        # ---------------------------------------------------------------------------- mkapfs
+
+        def patch_mkapfs(source, uuid_hex, destination):
+            text = Path(source).read_text(encoding='utf-8')
+            if text.count(UUID_HELPER_OLD) != 1:
+                error('mkapfs.py uuid helper changed (expected exactly one Container.uuid body); '
+                      'refusing to guess how to pin the Data volume UUID in %s' % source)
+            patched = text.replace(UUID_HELPER_OLD, UUID_HELPER_NEW % {'hex': uuid_hex})
+            destination = Path(destination)
+            destination.write_text(patched, encoding='utf-8')
+            try:
+                compile(patched, str(destination), 'exec')
+            except SyntaxError as exc:
+                error('patched mkapfs.py does not compile: %s' % exc)
+            return destination
+
+
+        def run_mkapfs(mkapfs_script, raw_path, stage, manifest_path, slack, timeout=1800):
+            # The manifest argument is what applies ownership/modes; "Data=<dir>" alone would
+            # build the tree with the runner's uid/gid and unmodified modes.
+            volume = 'Data=%s,manifest=%s' % (stage, manifest_path)
+            command = [sys.executable, str(mkapfs_script), '-o', str(raw_path),
+                       '--slack', str(slack), volume]
+            try:
+                result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired:
+                error('mkapfs.py did not finish within %d seconds' % timeout)
+            if result.returncode != 0:
+                error('mkapfs.py failed (exit %d):\n%s\n%s' % (
+                    result.returncode, result.stdout.strip(), result.stderr.strip()))
+            return result
+
+
+        def parse_mkapfs(result):
+            match = MKAPFS_COUNTS_RE.search(result.stdout)
+            if not match:
+                error('cannot parse mkapfs.py volume summary from:\n%s' % result.stdout.strip())
+            counts = dict(files=int(match.group(1)), directories=int(match.group(2)),
+                          symlinks=int(match.group(3)), data_blocks=int(match.group(4)))
+            total = MKAPFS_TOTAL_RE.search(result.stdout)
+            counts['free_blocks'] = int(total.group(1)) if total else None
+            return counts
+
+
+        def build_raw_image(mkapfs_script, stage, manifest_path, raw_path, target_bytes):
+            target_blocks = target_bytes // PAGE
+            slack = max(0, target_blocks - INITIAL_SLACK_GUESS)
+            attempts = []
+            for attempt in range(1, MAX_MKAPFS_ATTEMPTS + 1):
+                if raw_path.exists():
+                    raw_path.unlink()
+                started = time.monotonic()
+                result = run_mkapfs(mkapfs_script, raw_path, stage, manifest_path, slack)
+                elapsed = time.monotonic() - started
+                if not raw_path.is_file():
+                    error('mkapfs.py reported success but did not create %s' % raw_path)
+                blocks = raw_path.stat().st_size // PAGE
+                parsed = parse_mkapfs(result)
+                attempts.append(dict(attempt=attempt, slack=slack, blocks=blocks,
+                                     seconds=round(elapsed, 2)))
+                note('mkapfs attempt %d: slack=%d -> %d blocks (target %d, %.1fs)' % (
+                    attempt, slack, blocks, target_blocks, elapsed))
+                if blocks == target_blocks:
+                    if raw_path.stat().st_size != target_bytes:
+                        error('raw image is %d bytes, expected %d' % (
+                            raw_path.stat().st_size, target_bytes))
+                    return attempts, parsed, slack, result.stdout.strip().splitlines()
+                slack += target_blocks - blocks
+                if slack < 0:
+                    error('mkapfs.py produced %d blocks, more than the %d-block target; '
+                          'cannot reach it by increasing free slack' % (blocks, target_blocks))
+            error('mkapfs.py did not converge to %d blocks after %d attempts: %r' % (
+                target_blocks, MAX_MKAPFS_ATTEMPTS, attempts))
+
+
+        # ---------------------------------------------------------------------------- verification
+
+        def verify_image(raw_path, packed_path, packed_ramdisk, expected_uuid, expected_bytes):
+            """Cross-check the packed seed against the raw image and the expected APFS identity."""
+            raw_size = raw_path.stat().st_size
+            if raw_size != expected_bytes:
+                error('raw image is %d bytes, expected %d' % (raw_size, expected_bytes))
+            with raw_path.open('rb') as stream:
+                first = stream.read(PAGE)
+            if first[32:36] != b'NXSB':
+                error('raw image block 0 has no APFS container superblock (NXSB at offset 32)')
+            blob = packed_path.read_bytes()
+            logical, extents = packed_ramdisk.regions(blob)
+            if logical != expected_bytes:
+                error('packed seed logical size is %d, expected %d' % (logical, expected_bytes))
+            if not extents:
+                error('packed seed has no extents (is SEEK_DATA supported on the work directory?)')
+
+            # 1. Every packed extent must be byte-identical to the raw image at the same offset.
+            with raw_path.open('rb') as raw:
+                for offset, data in extents:
+                    raw.seek(offset)
+                    if raw.read(len(data)) != bytes(data):
+                        error('packed extent at byte %d differs from the raw mkapfs image' % offset)
+
+            # 2. Every nonzero page in the raw image's data ranges must be present in an extent.
+            #    (packed_ramdisk.pack skips all-zero pages; this proves none of the real content
+            #    was lost by SEEK_DATA/SEEK_HOLE, which pack does not re-hash above 2 GiB.)
+            spans = [(offset, offset + len(data)) for offset, data in extents]
+            packed_pages = sum(len(data) // PAGE for _, data in extents)
+            zero_pages = 0
+            span_index = 0
+            with raw_path.open('rb') as raw:
+                for start, end in packed_ramdisk.data_ranges(raw, logical):
+                    base = start - start % PAGE
+                    stop = min(logical, ((end + PAGE - 1) // PAGE) * PAGE)
+                    while base < stop:
+                        count = min(1 << 20, stop - base)
+                        raw.seek(base)
+                        chunk = raw.read(count)
+                        if len(chunk) != count:
+                            error('short read from raw image at byte %d' % base)
+                        for at in range(0, count, PAGE):
+                            page_offset = base + at
+                            while (span_index < len(spans) and
+                                   spans[span_index][1] <= page_offset):
+                                span_index += 1
+                            if span_index < len(spans) and spans[span_index][0] <= page_offset:
+                                continue  # verified equal to the raw page in step 1
+                            if any(chunk[at:at + PAGE]):
+                                error('raw page %d (byte %d) is nonzero but missing from the packed '
+                                      'seed' % (page_offset // PAGE, page_offset))
+                            zero_pages += 1
+                        base += count
+
+            # 3. Find the Data volume superblock and check the installation identity.
+            found = []
+            for offset, data in extents:
+                for at in range(0, len(data), PAGE):
+                    block = bytes(data[at:at + PAGE])
+                    if block[32:36] == b'APSB' and struct.unpack_from('<I', block, 36)[0] == 0:
+                        found.append((offset + at, block))
+            if len(found) != 1:
+                error('expected exactly one APFS volume superblock (APSB index 0), found %d' % len(found))
+            superblock_offset, block = found[0]
+            volume_uuid = str(uuid.UUID(bytes=bytes(block[0xf0:0x100]))).upper()
+            volume_name = bytes(block[0x2c0:0x2c0 + len(VOLUME_NAME)])
+            if volume_uuid != expected_uuid:
+                error('Data volume UUID is %s, expected %s' % (volume_uuid, expected_uuid))
+            if volume_name != VOLUME_NAME.encode():
+                error('Data volume name is %r, expected %r' % (volume_name, VOLUME_NAME))
+            return dict(
+                raw_bytes=raw_size,
+                logical_bytes=logical,
+                extents=len(extents),
+                extent_bytes=sum(len(data) for _, data in extents),
+                packed_pages=packed_pages,
+                zero_pages_in_data_ranges=zero_pages,
+                volume_superblock_byte=superblock_offset,
+                volume_uuid=volume_uuid,
+                volume_name=VOLUME_NAME,
+            )
+
+
+        def main(argv=None):
+            started = time.monotonic()
+            parser = argparse.ArgumentParser(
+                description='Build a first-install APFS Data seed (DBRDISK1) for Marble iOS 27.2 '
+                            'from a mounted OS volume private/var tree using mkapfs.py.',
+                formatter_class=argparse.RawDescriptionHelpFormatter,
+                epilog=('Example:\n  python3 gen_data_seed.py /Volumes/iOS27_OS '
+                        'build/data-seed --build 24B119 --gib 64\n'))
+            parser.add_argument('os_mount', type=Path,
+                                help='mounted OS volume (contains sbin/launchd and private/var)')
+            parser.add_argument('output_dir', type=Path,
+                                help='directory that receives Data.rdisk and seed.json')
+            parser.add_argument('--build', default=DEFAULT_BUILD,
+                                help='OS build recorded in the skip-setup preferences (default %s)'
+                                     % DEFAULT_BUILD)
+            parser.add_argument('--gib', type=float, default=None,
+                                help='Data volume size in GiB; must equal the profile data_logical_bytes '
+                                     '(default: profile value, 64)')
+            parser.add_argument('--mkapfs', default=None,
+                                help='scripts/mkapfs.py (or a directory containing it)')
+            parser.add_argument('--packed-ramdisk-dir', default=None,
+                                help='directory containing packed_ramdisk.py, or the .py file itself')
+            parser.add_argument('--profile', default=None,
+                                help='profiles/marble-storage-<build>.json (default: auto-discover)')
+            parser.add_argument('--work-dir', default=None,
+                                help='parent for the temporary sparse raw image (default: system temp). '
+                                     'Use a real filesystem, not a tiny tmpfs.')
+            parser.add_argument('--source-meta', default=None, metavar='FILE',
+                                help='TEST ONLY (WSL/7z extraction): TSV with owner/mode for the '
+                                     'private/var skeleton, because 7z loses them.  Do not pass on '
+                                     'CI: there lstat() of the mounted OS volume is authoritative.')
+            parser.add_argument('--force', action='store_true',
+                                help='replace an existing Data.rdisk / seed.json in output_dir')
+            parser.add_argument('--keep-work', action='store_true',
+                                help='keep the temporary staging tree and raw image for debugging')
+            args = parser.parse_args(argv)
+
+            base = script_directory()
+            os_mount = Path(args.os_mount).expanduser()
+            output_dir = Path(args.output_dir).expanduser()
+            if not os_mount.is_dir():
+                error('OS mount %s is not a directory' % os_mount)
+            os_mount = os_mount.resolve()
+            output_dir = output_dir.resolve()
+            source = os_mount / 'private' / 'var'
+            if not source.is_dir():
+                error('%s is not a mounted OS volume: private/var is missing' % os_mount)
+            if not (os_mount / 'sbin' / 'launchd').is_file():
+                note('warning: %s/sbin/launchd is missing; continuing as for an extracted '
+                     'private/var tree' % os_mount)
+            source_meta = None
+            if args.source_meta:
+                source_meta = load_source_meta(Path(args.source_meta).expanduser().resolve())
+                note('TEST ONLY: source owner/mode overlay %s (%d entries)' % (
+                    args.source_meta, len(source_meta)))
+
+            final_rdisk = output_dir / 'Data.rdisk'
+            final_seed = output_dir / 'seed.json'
+            if output_dir.exists() and not output_dir.is_dir():
+                error('output path %s is not a directory' % output_dir)
+            if not args.force:
+                for existing in (final_rdisk, final_seed):
+                    if existing.exists():
+                        error('%s already exists; refusing to overwrite an installation seed '
+                              '(pass --force to replace it)' % existing)
+
+            profile, profile_path = load_profile(args.profile, args.build, base)
+            if profile is not None:
+                target_bytes = int(profile['data_logical_bytes'])
+                expected_uuid = str(uuid.UUID(str(profile['data_volume_uuid']))).upper()
+            else:
+                target_bytes = DEFAULT_TARGET_BYTES
+                expected_uuid = DEFAULT_VOLUME_UUID
+                note('warning: no marble-storage-%s.json profile found; using built-in defaults '
+                     '(%d bytes, %s)' % (args.build, target_bytes, expected_uuid))
+            if target_bytes % PAGE or target_bytes <= 0:
+                error('data_logical_bytes=%d is not a positive multiple of %d' % (target_bytes, PAGE))
+            if args.gib is not None:
+                if not 3 <= args.gib <= 1024:
+                    error('--gib must be between 3 and 1024 (upstream make-data-seed.py bound)')
+                requested = int(round(args.gib * (1 << 30)))
+                if requested != target_bytes:
+                    error('--gib %g requests %d bytes but the profile pins data_logical_bytes=%d '
+                          '(%g GiB); pass --gib %g or omit it' % (
+                              args.gib, requested, target_bytes, target_bytes / float(1 << 30),
+                              target_bytes / float(1 << 30)))
+            target_blocks = target_bytes // PAGE
+
+            mkapfs_path = resolve_mkapfs(args.mkapfs, base)
+            packed_script = resolve_packed_ramdisk(args.packed_ramdisk_dir, base)
+            packed_ramdisk = load_packed_ramdisk(packed_script)
+            note('mkapfs: %s' % mkapfs_path)
+            note('packed_ramdisk: %s' % packed_script)
+            note('profile: %s' % (profile_path if profile_path else 'built-in defaults'))
+
+            work_parent = Path(args.work_dir).expanduser() if args.work_dir else None
+            if work_parent is not None:
+                work_parent.mkdir(parents=True, exist_ok=True)
+                work_parent = work_parent.resolve()
+            work = Path(tempfile.mkdtemp(prefix='marble-data-seed-',
+                                         dir=str(work_parent) if work_parent else None)).resolve()
+            note('work: %s' % work)
+
+            try:
+                stage = work / 'stage'
+                stage.mkdir()
+                os.chmod(stage, 0o755)  # volume root: 0755 root:wheel, like a fresh APFS Data volume
+                manifest_path = work / 'manifest.tsv'
+                patched_mkapfs = work / 'mkapfs_pinned.py'
+                raw_path = work / 'raw.apfs'
+                packed_tmp = work / 'Data.rdisk'
+
+                note('copying %s contents -> Data volume root %s ...' % (source, stage))
+                stage_stats, dir_modes, source_plan = copy_private_var(source, stage, source_meta)
+                note('copied: %(files)d files, %(directories)d directories, %(symlinks)d symlinks, '
+                     '%(bytes)d bytes; excluded %(excluded_staged_system_apps)d staged_system_apps '
+                     'dir(s); skipped %(special_skipped)d special entries' % stage_stats)
+                if stage_stats['special_skipped']:
+                    note('warning: skipped special files: %r' % stage_stats['special_names'])
+                added_dirs = ensure_layout(stage)
+                merged = merge_skip_setup(stage, args.build)
+                apply_dir_modes(stage, dir_modes)
+                os.chmod(stage / 'tmp', 0o1777)  # upstream forces this after creating the dirs
+                verify_skip_setup(stage, merged)
+                counts = write_manifest(stage, manifest_path, source_plan)
+                manifest_sha = sha256_file(manifest_path)
+                note('staging: %(files)d files, %(directories)d directories, %(symlinks)d symlinks, '
+                     '%(bytes)d bytes' % counts)
+
+                patch_mkapfs(mkapfs_path, uuid.UUID(expected_uuid).hex, patched_mkapfs)
+                note('mkapfs uuid helper pinned: volume 0 -> %s' % expected_uuid)
+                attempts, mkapfs_counts, slack, mkapfs_stdout = build_raw_image(
+                    patched_mkapfs, stage, manifest_path, raw_path, target_bytes)
+                # mkapfs reads the staging tree itself; make sure it saw exactly what we staged.
+                for key in ('files', 'directories', 'symlinks'):
+                    if mkapfs_counts[key] != counts[key]:
+                        error('mkapfs.py counted %d %s but staging has %d' % (
+                            mkapfs_counts[key], key, counts[key]))
+                note('raw image: %d blocks, %d bytes; mkapfs counts match staging' % (
+                    target_blocks, target_bytes))
+
+                note('packing DBRDISK1 (packed_ramdisk.pack) ...')
+                pack_started = time.monotonic()
+                metadata = packed_ramdisk.pack(raw_path, packed_tmp)
+                pack_seconds = time.monotonic() - pack_started
+                encoded_bytes = packed_tmp.stat().st_size
+                encoded_sha = sha256_file(packed_tmp)
+                if metadata.get('bytes') != target_bytes:
+                    error('packed_ramdisk.pack reported logical bytes %r, expected %d' % (
+                        metadata.get('bytes'), target_bytes))
+                if metadata.get('encoded_bytes') != encoded_bytes:
+                    error('packed_ramdisk.pack encoded_bytes mismatch')
+                if metadata.get('encoded_sha256') != encoded_sha:
+                    error('packed_ramdisk.pack encoded_sha256 mismatch')
+                if metadata.get('packed') is not True:
+                    error('packed_ramdisk.pack did not report packed=True')
+                note('packed: %d bytes (logical %d, identity %s) in %.1fs' % (
+                    encoded_bytes, target_bytes, metadata.get('sha256'), pack_seconds))
+
+                note('verifying extents, raw content coverage and APFS identity ...')
+                verification = verify_image(raw_path, packed_tmp, packed_ramdisk,
+                                            expected_uuid, target_bytes)
+                if metadata.get('sha256') != packed_ramdisk.inspect(packed_tmp)[0]['sha256']:
+                    error('packed_ramdisk identity differs between pack() and inspect()')
+                verification['packed_identity_sha256'] = metadata.get('sha256')
+
+                output_dir.mkdir(parents=True, exist_ok=True)
+                seed_doc = {
+                    'format': 'DBRDISK1',
+                    'logical_bytes': target_bytes,
+                    'encoded_bytes': encoded_bytes,
+                    'resident_bytes': 0,
+                    'first_install': True,
+                    'source_build': args.build,
+                    'volume_uuid': expected_uuid,
+                    'sha256': encoded_sha,
+                    'logical_sha256': metadata.get('sha256'),
+                    'volume_name': VOLUME_NAME,
+                    'skip_setup': True,
+                    'extent_count': verification['extents'],
+                    'generator': 'gen_data_seed.py',
+                }
+                rdisk_partial = output_dir / ('.Data.rdisk.%d.partial' % os.getpid())
+                seed_partial = output_dir / ('.seed.json.%d.partial' % os.getpid())
+                try:
+                    shutil.copyfile(packed_tmp, rdisk_partial)
+                    seed_partial.write_text(json.dumps(seed_doc, indent=2) + '\n', encoding='utf-8')
+                    os.replace(rdisk_partial, final_rdisk)
+                    os.replace(seed_partial, final_seed)
+                finally:
+                    for partial in (rdisk_partial, seed_partial):
+                        try:
+                            partial.unlink()
+                        except FileNotFoundError:
+                            pass
+
+                # Re-read the installed files and run the consumers' checks once more.
+                installed_report, _ = packed_ramdisk.inspect(final_rdisk)
+                installed_sha = sha256_file(final_rdisk)
+                installed_seed = json.loads(final_seed.read_text(encoding='utf-8'))
+                if installed_sha != encoded_sha or installed_report['encoded_sha256'] != encoded_sha:
+                    error('installed Data.rdisk SHA-256 differs from the packed temporary file')
+                if installed_report['bytes'] != target_bytes or installed_report['packed'] is not True:
+                    error('installed Data.rdisk failed packed_ramdisk.inspect() geometry check')
+                if installed_report['sha256'] != metadata.get('sha256'):
+                    error('installed Data.rdisk logical identity differs from pack() output')
+                if installed_seed['sha256'] != installed_sha:
+                    error('seed.json sha256 does not match Data.rdisk file bytes')
+                if installed_seed['volume_uuid'] != expected_uuid or installed_seed['logical_bytes'] != target_bytes:
+                    error('seed.json identity/geometry differs from the profile')
+                if installed_seed['source_build'] not in ('22H384', args.build):
+                    error('seed.json source_build is not accepted by scripts/pack_ios27.py')
+
+                elapsed = round(time.monotonic() - started, 2)
+                summary = {
+                    'ok': True,
+                    'build': args.build,
+                    'first_install': True,
+                    'skip_setup': True,
+                    'output_dir': str(output_dir),
+                    'data_rdisk': str(final_rdisk),
+                    'seed_json': str(final_seed),
+                    'logical_bytes': target_bytes,
+                    'encoded_bytes': encoded_bytes,
+                    'data_rdisk_sha256': encoded_sha,
+                    'logical_sha256': metadata.get('sha256'),
+                    'volume_uuid': expected_uuid,
+                    'volume_name': VOLUME_NAME,
+                    'extents': verification['extents'],
+                    'staging': counts,
+                    'manifest_sha256': manifest_sha,
+                    'copied': {key: stage_stats[key] for key in (
+                        'files', 'directories', 'symlinks', 'bytes', 'special_skipped',
+                        'excluded_staged_system_apps')},
+                    'unreadable_dirs': stage_stats['unreadable_dirs'],
+                    'unreadable_files': stage_stats['unreadable_files'],
+                    'added_dirs': added_dirs,
+                    'source_meta': str(args.source_meta) if args.source_meta else None,
+                    'source_ownership_preserved': len(source_plan),
+                    'merged_preferences': [rel for rel, _, _, _ in merged],
+                    'new_preferences': [rel for rel, _, existed, _ in merged if not existed],
+                    'mkapfs': {
+                        'path': str(mkapfs_path),
+                        'attempts': attempts,
+                        'slack_blocks': slack,
+                        'counts': mkapfs_counts,
+                        'stdout': mkapfs_stdout,
+                        'seconds': round(sum(item['seconds'] for item in attempts), 2),
+                    },
+                    'packed_ramdisk': {
+                        'path': str(packed_script),
+                        'seconds': round(pack_seconds, 2),
+                    },
+                    'verification': verification,
+                    'profile': str(profile_path) if profile_path else 'built-in-defaults',
+                    'elapsed_seconds': elapsed,
+                }
+                seed_json_sha = sha256_file(final_seed)
+                summary['seed_json_sha256'] = seed_json_sha
+            finally:
+                if work.exists():
+                    if args.keep_work:
+                        note('kept work directory: %s' % work)
+                    else:
+                        shutil.rmtree(work, ignore_errors=True)
+
+            print(json.dumps(summary, indent=2))
+            return 0
+
+
+        if __name__ == '__main__':
+            sys.exit(main())
+        SEED_PY
+        python3 -m py_compile "$RUNNER_TEMP/make-marble-data-seed.py"
+        echo "Wrote $RUNNER_TEMP/make-marble-data-seed.py ($(wc -l < "$RUNNER_TEMP/make-marble-data-seed.py") lines)"
     - name: Build runtime and package boot image
       env:
+        DATA_SEED_SOURCE: ${{ inputs.data_seed_source }}
         UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
       run: |
         set -euo pipefail
+        DATA_SEED_SOURCE="${DATA_SEED_SOURCE:-os_skeleton}"
         WIFI="$RUNNER_TEMP/ios27-wifi-firmware"
         PRIVATE="$RUNNER_TEMP/ios27-private-inputs"
         mkdir -p "$WIFI"
@@ -404,75 +1460,35 @@ jobs:
         PY
         )"
         trap 'hdiutil detach "$IOS27_OS_ROOT" -quiet || true; hdiutil detach "$IOS27_CRYPTEX_ROOT" -quiet || true' EXIT
-        if [[ ! -f "$PRIVATE/data/Data.rdisk" || ! -f "$PRIVATE/data/seed.json" ]]; then
-          echo 'Generating an empty 64 GiB first-install APFS Data seed.'
-          python3 - "$DEVICE" "$PRIVATE/data" "$RUNNER_TEMP/ios27-empty-data" <<'PY'
-        import hashlib, json, pathlib, shutil, struct, subprocess, sys, uuid
-        device, out_dir, scratch = map(pathlib.Path, sys.argv[1:4])
-        out_dir.mkdir(parents=True, exist_ok=True)
-        shutil.rmtree(scratch, ignore_errors=True)
-        scratch.mkdir(parents=True, exist_ok=True)
-        profile = json.loads((device / 'profiles/marble-storage-24B119.json').read_text())
-        forced_uuid = profile['data_volume_uuid'].upper()
-        target_bytes = int(profile['data_logical_bytes'])
-        root = scratch / 'root'
-        for rel in ('private/var/mobile/Library/Preferences', 'private/var/mobile/tmp',
-                    'private/var/tmp', 'private/var/run', 'private/var/keybags',
-                    'private/var/containers/Bundle', 'private/var/containers/Data/System',
-                    'private/var/containers/Shared/SystemGroup', 'private/var/containers/Temp'):
-            (root / rel).mkdir(parents=True, exist_ok=True)
-        source = (device / 'scripts/mkapfs.py').read_text()
-        old_uuid = ('    def uuid(self, what):\n'
-                    '        return hashlib.sha256((self.seed + what).encode()).digest()[:16]\n')
-        replacement = ('    def uuid(self, what):\n'
-                       "        if what == 'volume 0':\n"
-                       f"            return bytes.fromhex('{forced_uuid.replace('-', '').lower()}')\n"
-                       '        return hashlib.sha256((self.seed + what).encode()).digest()[:16]\n')
-        if source.count(old_uuid) != 1:
-            raise SystemExit('mkapfs uuid helper changed; cannot pin the Data volume UUID')
-        mk_path = scratch / 'mkapfs-seed.py'
-        mk_path.write_text(source.replace(old_uuid, replacement, 1))
-        raw = scratch / 'empty.apfs'
-        target_blocks = target_bytes // 4096
-        slack = target_blocks - 29528
-        for _ in range(8):
-            raw.unlink(missing_ok=True)
-            subprocess.run([sys.executable, str(mk_path), '--slack', str(slack),
-                            '-o', str(raw), f'Data={root}'], check=True)
-            blocks = raw.stat().st_size // 4096
-            if blocks == target_blocks:
-                break
-            slack += target_blocks - blocks
-        if raw.stat().st_size != target_bytes:
-            raise SystemExit(f'empty APFS container differs: {raw.stat().st_size} bytes')
-        sys.path.insert(0, str(device / 'ios27/sources/DarwinBoot/Test'))
-        import packed_ramdisk
-        seed = out_dir / 'Data.rdisk'
-        packed_ramdisk.pack(raw, seed)
-        raw.unlink(missing_ok=True)
-        logical, extents = packed_ramdisk.regions(seed.read_bytes())
-        volume_uuid = None
-        for offset, view in extents:
-            data = bytes(view)
-            for at in range(0, len(data) - 4096 + 1, 4096):
-                block = data[at:at + 4096]
-                if block[32:36] == b'APSB' and struct.unpack_from('<I', block, 36)[0] == 0:
-                    volume_uuid = str(uuid.UUID(bytes=bytes(block[0xf0:0x100]))).upper()
-                    break
-            if volume_uuid:
-                break
-        if volume_uuid != forced_uuid:
-            raise SystemExit(f'empty Data seed UUID differs: {volume_uuid} != {forced_uuid}')
-        metadata = dict(format='DBRDISK1', logical_bytes=logical,
-                        encoded_bytes=seed.stat().st_size, resident_bytes=0,
-                        first_install=True, source_build='24B119',
-                        volume_uuid=volume_uuid,
-                        sha256=hashlib.sha256(seed.read_bytes()).hexdigest())
-        (out_dir / 'seed.json').write_text(json.dumps(metadata, indent=2) + '\n')
-        print(f'generated empty Data seed: {seed} uuid={volume_uuid} bytes={seed.stat().st_size}')
+        if [[ "$DATA_SEED_SOURCE" == "os_skeleton" ]]; then
+          echo 'Generating a first-install 64 GiB APFS Data seed from the mounted 24B119 OS /private/var skeleton.'
+          SUDO=(env)
+          if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            SUDO=(sudo -n env "PATH=$PATH")
+            echo 'Running the Data seed generator as root so daemon-owned OS directories are copied with their real ownership.'
+          else
+            echo '::warning::passwordless sudo is unavailable; running the Data seed generator as the runner user (unreadable daemon directories are created empty).'
+          fi
+          "${SUDO[@]}" python3 "$RUNNER_TEMP/make-marble-data-seed.py" "$IOS27_OS_ROOT" "$PRIVATE/data" \
+            --build 24B119 \
+            --profile "$DEVICE/profiles/marble-storage-24B119.json" \
+            --mkapfs "$DEVICE/scripts/mkapfs.py" \
+            --packed-ramdisk-dir "$DEVICE/ios27/sources/DarwinBoot/Test" \
+            --work-dir "$RUNNER_TEMP/ios27-data-seed-work" --force
+          python3 - "$PRIVATE/data/seed.json" "$DEVICE/profiles/marble-storage-24B119.json" <<'PY'
+        import json, pathlib, sys
+        seed = json.loads(pathlib.Path(sys.argv[1]).read_text())
+        profile = json.loads(pathlib.Path(sys.argv[2]).read_text())
+        if (seed['volume_uuid'].upper() != profile['data_volume_uuid'].upper()
+                or int(seed['logical_bytes']) != int(profile['data_logical_bytes'])
+                or seed.get('source_build') != '24B119'):
+            raise SystemExit('Generated Data seed identity or geometry differs from the marble-storage profile')
+        print('Data seed ready:', seed['volume_uuid'], seed['logical_bytes'],
+              'encoded_bytes=' + str(seed['encoded_bytes']), 'source_build=' + seed['source_build'])
         PY
-        fi
-        python3 - "$PRIVATE/data/seed.json" "$DEVICE/profiles/marble-storage-24B119.json" <<'PY'
+        else
+          echo 'Using the private Data seed from the optional private inputs.'
+          python3 - "$PRIVATE/data/seed.json" "$DEVICE/profiles/marble-storage-24B119.json" <<'PY'
         import json, pathlib, sys
         seed = json.loads(pathlib.Path(sys.argv[1]).read_text())
         profile_path = pathlib.Path(sys.argv[2])
@@ -482,6 +1498,7 @@ jobs:
         profile_path.write_text(json.dumps(profile, indent=2) + '\n')
         print('Data identity:', profile['data_volume_uuid'], profile['data_logical_bytes'])
         PY
+        fi
         DSP="$DEVICE/.cache/firmware/marble/adsp2.mbn"
         if [[ -f "$PRIVATE/firmware/dsp.bin" ]]; then DSP="$PRIVATE/firmware/dsp.bin"; fi
         test -s "$DSP"
@@ -504,7 +1521,7 @@ jobs:
           shasum -a 256 marble_ios27_temporary_boot.img candidate.json kernel.fileset.json device-assets/* > SHA256SUMS
         )
     - name: Publish install windows to GitHub Release
-      if: ${{ inputs.publish_install_windows == 'true' }}
+      if: ${{ inputs.publish_install_windows }}
       env:
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
@@ -582,6 +1599,7 @@ jobs:
             upload(path)
         print('Release:', tag, 'assets:', len(existing))
         PY
+
     - name: Collect packaging diagnostics
       if: ${{ failure() }}
       run: |
