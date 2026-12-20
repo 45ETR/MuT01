@@ -134,10 +134,7 @@ jobs:
         index f95543e..33f1912 100644
         --- a/package/MarbleSetupPolicy.c
         +++ b/package/MarbleSetupPolicy.c
-        @@ -102,10 +102,21 @@ static int retireSystemAppRequest(proc_t process, user_addr_t scratch)
-             const char *path = "/private/var/preferences/com.apple.demo.SADForceInstall.plist";
-             const char *retired = "/private/var/preferences/com.apple.demo.SADForceInstall.plist.marble-union-retired";
-             const char *backup = "/private/var/preferences/com.apple.demo.SADForceInstall.plist.marble-before-app-restore";
+        @@ -105,5 +105,16 @@ static int retireSystemAppRequest(proc_t process, user_addr_t scratch)
         -    int error = 0;
         -    if (exists(retired) == ENOENT && !exists(path)) error = move(process, scratch, path, retired);
         -    if (!error && exists(path) == ENOENT && !exists(backup)) error = move(process, scratch, backup, path);
