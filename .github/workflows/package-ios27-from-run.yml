@@ -13,9 +13,9 @@ on:
         default: port/ios27.2-marble
         type: string
       build_run_id:
-        description: Run id whose kernel and gpu artifacts are reused (e.g. 50587662688)
-        required: true
-        default: ''
+        description: Run id whose kernel and gpu artifacts are reused (defaults to the run that produced the Data-seed kernel)
+        required: false
+        default: '50587662688'
         type: string
       publish_install_windows:
         description: Publish decrypted OS/SystemOS install windows to the rolling GitHub Release
@@ -1507,9 +1507,20 @@ jobs:
         else
           IDENTITY_ARGS=(--unique-chip-id "${UNIXNU_UNIQUE_CHIP_ID:-1a2b3c4d5e6f7788}")
         fi
+        python3 - "$DEVICE/scripts/build_ios27_runtime.py" <<'PY'
+        import pathlib, sys
+        path = pathlib.Path(sys.argv[1])
+        src = path.read_text()
+        old = 'round(layout["logical_width"])}w-{round(layout["logical_height"])}h'
+        new = 'round(display["width_pixels"] / display["scale"])}w-{round(display["height_pixels"] / display["scale"])}h'
+        if src.count(old) != 1:
+            raise SystemExit('build_ios27_runtime.py wallpaper screen expression not found exactly once')
+        path.write_text(src.replace(old, new, 1))
+        print('Marble wallpaper screen class patched to native panel points (360w-800h@3x~iphone)')
+        PY
         python3 "$DEVICE/scripts/build_ios27_runtime.py" --os-root "$IOS27_OS_ROOT" --cryptex-root "$IOS27_CRYPTEX_ROOT" --output "$OUTPUT/runtime" --gpu-addon "$OUTPUT/gpu/metal.gpuaddon"
         python3 "$DEVICE/scripts/assemble_ios27_runtime.py" --root "$OUTPUT" --runtime "$OUTPUT/runtime" --output "$OUTPUT/runtime-payload" --wifi-firmware "$WIFI"
-        python3 "$DEVICE/scripts/pack_ios27.py" --root "$OUTPUT" --output "$OUTPUT/candidate" --runtime "$OUTPUT/runtime-payload" --addon "$OUTPUT/runtime-payload/runtime.gpuaddon" --owner-trust-cache "$OUTPUT/runtime-payload/owner.trustcache" --data-seed "$PRIVATE/data/Data.rdisk" --dsp "$DSP" "${IDENTITY_ARGS[@]}"
+        python3 "$DEVICE/scripts/pack_ios27.py" --root "$OUTPUT" --output "$OUTPUT/candidate" --runtime "$OUTPUT/runtime-payload" --addon "$OUTPUT/runtime-payload/runtime.gpuaddon" --owner-trust-cache "$OUTPUT/runtime-payload/owner.trustcache" --data-seed "$PRIVATE/data/Data.rdisk" --dsp "$DSP" --boot-arg bluetooth=0 "${IDENTITY_ARGS[@]}"
         mkdir -p "$RUNNER_TEMP/ios27-image-export/device-assets"
         cp "$OUTPUT/candidate/marble_ios27_temporary_boot.img" "$RUNNER_TEMP/ios27-image-export/"
         cp "$OUTPUT/candidate/candidate.json" "$OUTPUT/kernel.fileset.json" "$RUNNER_TEMP/ios27-image-export/"
