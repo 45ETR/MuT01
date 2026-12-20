@@ -20,8 +20,13 @@ on:
         options:
         - full_image
         - kernel_only
+      publish_install_windows:
+        description: Publish decrypted OS/SystemOS install windows to the rolling GitHub Release
+        required: true
+        default: true
+        type: boolean
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: marble-ios27-${{ github.ref }}
   cancel-in-progress: false
@@ -45,6 +50,82 @@ jobs:
         path: work/UniXNU
         fetch-depth: 1
         token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
+    - name: Apply marble watchdog policy parent-directory fix
+      run: |
+        set -euo pipefail
+        git -C "$DEVICE" apply --whitespace=nowarn <<'PATCH'
+        diff --git a/package/RootWatchdogPolicy.c b/package/RootWatchdogPolicy.c
+        index 470ebb0..d3590ca 100644
+        --- a/package/RootWatchdogPolicy.c
+        +++ b/package/RootWatchdogPolicy.c
+        @@ -17,6 +17,7 @@ static const char cellular_jobs[] =
+          "com.apple.CommCenterMobileHelper,com.apple.CommCenterRootHelper,"
+          "com.apple.telephonyutilities.callservicesd,com.apple.voicemail.vmd,com.apple.CallHistorySyncHelper";
+         volatile int sheng_watchdog_policy_status=-1;
+        +volatile int sheng_watchdog_policy_stage=-1;
+         
+         static int append_job(const char **cursor) {
+          const char *start=*cursor,*end=start;
+        @@ -44,21 +45,33 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
+          for(const char *cursor=jobs;*cursor;)if((error=append_job(&cursor)))return error;
+          for(const char *cursor=cellular_jobs;*cursor;)if((error=append_job(&cursor)))return error;
+          if(strlcat(policy,"</dict></plist>\n",sizeof(policy))>=sizeof(policy))return EINVAL;
+        + const char *db="/private/var/db";
+          const char *directory="/private/var/db/com.apple.xpc.launchd";
+          const char *path="/private/var/db/com.apple.xpc.launchd/disabled.plist";
+        - if((error=copyout(directory,scratch,strlen(directory)+1)))goto done;
+        + // A preserved Data volume may not contain the launchd database hierarchy.
+        + // Create each parent explicitly; accepting EEXIST keeps the existing policy
+        + // checks and still lets mkdir reject a non-directory object.
+        + sheng_watchdog_policy_stage=1;
+        + if((error=copyout(db,scratch,strlen(db)+1)))goto done;
+          struct mkdir_args md={.path=scratch,.mode=0755};
+          error=mkdir(p,&md,&result);
+          if(error && error!=EEXIST)goto done;
+        + sheng_watchdog_policy_stage=2;
+        + if((error=copyout(directory,scratch,strlen(directory)+1)))goto done;
+        + error=mkdir(p,&md,&result);
+        + if(error && error!=EEXIST)goto done;
+        + sheng_watchdog_policy_stage=3;
+          if((error=copyout(path,scratch,strlen(path)+1)))goto done;
+          // With persistent Data the previous boot's file is there: this policy is rewritten in place on every boot (it must follow the
+          // boot arguments). Symlinks are still refused (O_NOFOLLOW) and the fstat check below insists on a root-owned regular file.
+          struct open_args op={.path=scratch,.flags=O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,.mode=0644};
+        + sheng_watchdog_policy_stage=4;
+          if((error=open(p,&op,&result)))goto done;
+          fd=result;
+          // Copy through the scratch range below the cache-mount environment slots.
+          for(size_t sent=0,total=strlen(policy);sent<total;) {
+           size_t piece=total-sent<0x1f0?total-sent:0x1f0;
+        +  sheng_watchdog_policy_stage=5;
+           if((error=copyout(policy+sent,scratch+0x200,piece)))goto done;
+           struct write_args wr={.fd=fd,.cbuf=scratch+0x200,.nbyte=piece};
+           user_ssize_t written=0;
+        @@ -74,12 +87,14 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
+          if((error=fsync(p,&sync,&result)))goto done;
+          // Preserve the cache-mount environment slots at +0x400, +0x500, +0x600.
+          struct fstat64_args sa={.fd=fd,.ub=scratch+0x800};struct stat64 st={0};
+        + sheng_watchdog_policy_stage=6;
+          if((error=sys_fstat64(p,&sa,&result)) || (error=copyin(sa.ub,&st,sizeof(st))))goto done;
+          if(st.st_uid!=0 || st.st_gid!=0 || !S_ISREG(st.st_mode) || (st.st_mode&0777)!=0644 || st.st_size!=(off_t)(strlen(policy)))error=EINVAL;
+          done:
+          if(fd>=0){struct close_args cl={.fd=fd};int e=sys_close(p,&cl,&result);if(!error)error=e;}
+          // A real empty migration marker selects the qualified modern override loader.
+          if(!error) {
+        +  sheng_watchdog_policy_stage=7;
+           const char *marker="/private/var/db/com.apple.xpc.launchd/disabled.migrated";
+           error=copyout(marker,scratch,strlen(marker)+1);
+           if(!error) {
+        @@ -90,6 +105,6 @@ int sheng_boot_watchdog_policy(void *process, uint64_t scratch) {
+           }
+          }
+          sheng_watchdog_policy_status=error;
+        - printf("RootStage launch policy status=%d watchdog=%d jobs=%s\n",error,enabled==1,jobs);
+        + printf("RootStage launch policy status=%d stage=%d watchdog=%d jobs=%s\n",error,sheng_watchdog_policy_stage,enabled==1,jobs);
+          return error;
+         }
+        PATCH
+        git -C "$DEVICE" diff --check -- package/RootWatchdogPolicy.c
     - name: Check macOS SDK and AEA support
       run: |
         set -euo pipefail
@@ -652,6 +733,131 @@ jobs:
         PY
         test -s "$FIRMWARE/adsp2.mbn"
         shasum -a 256 "$FIRMWARE"/*
+    - name: Prepare WCN6855 Wi-Fi userspace sources
+      run: |
+        set -euo pipefail
+        WIFI="$DEVICE/ios27/sources/Ath12kWifi"
+        test -f "$WIFI/tools/prepare-supplicant.py"
+        # releng/15.1 advanced past the locked FreeBSD commit; seed the pinned
+        # shallow sparse checkout before fetch-sources.py verifies it.
+        python3 - "$WIFI/tools/source-lock.json" "$WIFI/deps/freebsd" <<'PY'
+        import json, pathlib, shutil, subprocess, sys
+        lock = json.loads(pathlib.Path(sys.argv[1]).read_text())['freebsd']
+        directory = pathlib.Path(sys.argv[2])
+        if not directory.exists():
+            directory.parent.mkdir(parents=True, exist_ok=True)
+            base = ['git', 'clone', '--quiet', '--no-checkout', '--filter=blob:none',
+                    '--sparse', '--branch', lock['ref']]
+            try:
+                subprocess.run(base + ['--shallow-since=2026-10-01T00:00:00Z',
+                                       lock['url'], str(directory)], check=True)
+            except subprocess.CalledProcessError:
+                shutil.rmtree(directory, ignore_errors=True)
+                subprocess.run(base + ['--depth=100', lock['url'], str(directory)], check=True)
+            subprocess.run(['git', '-C', str(directory), 'checkout', '--quiet',
+                            '--detach', lock['commit']], check=True)
+            subprocess.run(['git', '-C', str(directory), 'sparse-checkout', 'set', '--no-cone',
+                            *lock['paths']], check=True)
+        actual = subprocess.check_output(
+            ['git', '-C', str(directory), 'rev-parse', 'HEAD'], text=True).strip()
+        if actual != lock['commit']:
+            raise SystemExit(f"freebsd checkout differs: {actual}")
+        print('freebsd pinned source ready:', actual)
+        PY
+        if ! bash "$WIFI/tools/fetch-sources.sh" > "$OUTPUT/wifi-userspace-fetch.log" 2>&1; then
+          tail -n 200 "$OUTPUT/wifi-userspace-fetch.log"
+          exit 1
+        fi
+        tail -n 20 "$OUTPUT/wifi-userspace-fetch.log"
+    - name: Prepare Marble UEFI firmware host tools
+      run: |
+        set -euo pipefail
+        TOOLS="$GITHUB_WORKSPACE/tools/marble-build"
+        mkdir -p "$TOOLS/bin"
+        ln -sfn "$RUNNER_TEMP/ios27-venv" "$TOOLS/venv"
+        LLVM="$(brew --prefix llvm)/bin"
+        LLD="$(brew --prefix lld)/bin"
+        for tool in clang llvm-ar llvm-lib llvm-objcopy llvm-nm llvm-rc llvm-strip llvm-objdump lld-link ld.lld; do
+          if [[ -x "$LLVM/$tool" ]]; then
+            ln -sfn "$LLVM/$tool" "$TOOLS/bin/$tool"
+          elif [[ -x "$LLD/$tool" ]]; then
+            ln -sfn "$LLD/$tool" "$TOOLS/bin/$tool"
+          else
+            echo "missing LLVM tool: $tool" >&2
+            exit 1
+          fi
+        done
+        "$RUNNER_TEMP/ios27-venv/bin/python" -m pip install --disable-pip-version-check -r "$DEVICE/firmware/source/pip-requirements.txt"
+        python3 "$DEVICE/scripts/prepare_firmware.py"
+        EDK="$DEVICE/firmware/Mu-Silicium/Mu_Basecore"
+        export PYTHON_COMMAND="$RUNNER_TEMP/ios27-venv/bin/python"
+        make -C "$EDK/BaseTools/Source/C" -j4
+        test -x "$EDK/BaseTools/Source/C/bin/GenFw"
+        ls "$TOOLS/bin"
+    - name: Build Marble UEFI platform firmware
+      run: |
+        set -euo pipefail
+        UEFI="$DEVICE/firmware/Mu-Silicium"
+        EDK="$UEFI/Mu_Basecore"
+        TOOLS="$EDK/BaseTools"
+        CONF="$RUNNER_TEMP/edk2-conf"
+        mkdir -p "$CONF" "$OUTPUT/logs"
+        for name in target tools_def build_rule; do
+          [[ -f "$CONF/$name.txt" ]] || cp "$TOOLS/Conf/$name.template" "$CONF/$name.txt"
+        done
+        export WORKSPACE="$UEFI"
+        export EDK_TOOLS_PATH="$TOOLS"
+        export CONF_PATH="$CONF"
+        export PYTHON_COMMAND="$RUNNER_TEMP/ios27-venv/bin/python"
+        export CLANG_BIN="$DEVICE/firmware/bin/"
+        export PACKAGES_PATH="$UEFI:$UEFI/Platforms/Xiaomi:$OUTPUT/tree/package:$OUTPUT/tree/drivers/DarwinBoot:$EDK:$UEFI/Common/Mu:$UEFI/Common/Mu_OEM_Sample:$UEFI/Silicon/Qualcomm:$UEFI/Silicon/Silicium:$UEFI/Silicium-ACPI:$UEFI/Silicium-ACPI/Platforms/Xiaomi:$UEFI/Silicium-ACPI/Silicon/Qualcomm"
+        export PATH="$RUNNER_TEMP/ios27-venv/bin:$TOOLS/BinWrappers/PosixLike:$TOOLS/Source/C/bin:$PATH"
+        cd "$UEFI"
+        if ! build -p Platforms/Xiaomi/marblePkg/marble.dsc -a AARCH64 -b RELEASE -t CLANGPDB -n 8 \
+            -D FD_BASE=0xA7100000 -D FD_SIZE=0x300000 -D FD_BLOCKS=0x300 \
+            -D DEVICE_MODEL=marble -D MEMORY_PROTECTION=TRUE -D SHIP_MODE=FALSE \
+            -D BUILDID_STRING=marble -D ENABLE_SECUREBOOT=0 > "$OUTPUT/logs/firmware-platform.log" 2>&1; then
+          tail -n 120 "$OUTPUT/logs/firmware-platform.log"
+          exit 1
+        fi
+        FD="$UEFI/Build/marblePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd"
+        test -s "$FD"
+        bytes="$(wc -c < "$FD" | tr -d ' ')"
+        if [[ "$bytes" != "3145728" ]]; then
+          echo "unexpected marble UEFI FD size: $bytes (expected 3145728)" >&2
+          exit 1
+        fi
+        echo "marble platform firmware FD ready: $FD ($bytes bytes)"
+    - name: Preflight Marble UEFI and boot image assembly
+      run: |
+        set -euo pipefail
+        PRE="$RUNNER_TEMP/ios27-uefi-preflight"
+        rm -rf "$PRE"
+        mkdir -p "$PRE"
+        python3 - "$DEVICE" "$OUTPUT" "$PRE" <<'PY'
+        import pathlib, struct, sys
+        device, output, pre = map(pathlib.Path, sys.argv[1:4])
+        sys.path.insert(0, str(device / 'scripts'))
+        import build_pac_uefi as uefi
+        platform = device / 'firmware'
+        fd = platform / 'Mu-Silicium/Build/marblePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd'
+        if not fd.is_file() or fd.stat().st_size != 0x300000:
+            raise SystemExit(f'platform firmware FD missing or wrong size: {fd}')
+        binaries = uefi.build_applications(pre / 'firmware', platform, output / 'tree')
+        missing = [name for name in ('UniXNU.efi', 'MarbleBootstrap.efi', 'DarwinBoot.efi')
+                   if not (binaries / name).is_file()]
+        if missing:
+            raise SystemExit('missing UEFI binaries: ' + ', '.join(missing))
+        body = (b''.join(struct.pack('<16sII', name.encode(), len(data), 0) + data + bytes(-len(data) % 16)
+                         for name, data in (('loader.efi', b'preflight'), ('root.stage', b'1'), ('volume.img', b'7386601950656f63')))
+                + bytes(24))
+        payload = struct.pack('<II', 0x50554e58, len(body)) + body
+        image = uefi.pack_boot_image(pre, platform, payload, 'preflight_boot.img')
+        if not image.is_file() or image.stat().st_size <= 0:
+            raise SystemExit('preflight boot image was not written')
+        print('preflight OK:', image, image.stat().st_size)
+        PY
+
     - name: Prepare optional private device inputs
       if: ${{ inputs.build_mode == 'full_image' }}
       env:
@@ -810,10 +1016,96 @@ jobs:
         python3 "$DEVICE/scripts/build_ios27_runtime.py" --os-root "$IOS27_OS_ROOT" --cryptex-root "$IOS27_CRYPTEX_ROOT" --output "$OUTPUT/runtime" --gpu-addon "$OUTPUT/gpu/metal.gpuaddon"
         python3 "$DEVICE/scripts/assemble_ios27_runtime.py" --root "$OUTPUT" --runtime "$OUTPUT/runtime" --output "$OUTPUT/runtime-payload" --wifi-firmware "$WIFI"
         python3 "$DEVICE/scripts/pack_ios27.py" --root "$OUTPUT" --output "$OUTPUT/candidate" --runtime "$OUTPUT/runtime-payload" --addon "$OUTPUT/runtime-payload/runtime.gpuaddon" --owner-trust-cache "$OUTPUT/runtime-payload/owner.trustcache" --data-seed "$PRIVATE/data/Data.rdisk" --dsp "$DSP" "${IDENTITY_ARGS[@]}"
-        mkdir -p "$RUNNER_TEMP/ios27-image-export"
+        mkdir -p "$RUNNER_TEMP/ios27-image-export/device-assets"
         cp "$OUTPUT/candidate/marble_ios27_temporary_boot.img" "$RUNNER_TEMP/ios27-image-export/"
         cp "$OUTPUT/candidate/candidate.json" "$OUTPUT/kernel.fileset.json" "$RUNNER_TEMP/ios27-image-export/"
-        shasum -a 256 "$RUNNER_TEMP/ios27-image-export"/* > "$RUNNER_TEMP/ios27-image-export/SHA256SUMS"
+        cp "$OUTPUT/candidate/root_manifest.bin" "$OUTPUT/candidate/storage_images.json" \
+          "$OUTPUT/candidate/KernelSeed.bin" "$RUNNER_TEMP/ios27-image-export/device-assets/"
+        cp "$PRIVATE/data/Data.rdisk" "$PRIVATE/data/seed.json" "$RUNNER_TEMP/ios27-image-export/device-assets/"
+        (
+          cd "$RUNNER_TEMP/ios27-image-export"
+          shasum -a 256 marble_ios27_temporary_boot.img candidate.json kernel.fileset.json device-assets/* > SHA256SUMS
+        )
+    - name: Publish install windows to GitHub Release
+      if: ${{ inputs.publish_install_windows }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        TAG="marble-ios27-24B119-install-windows"
+        EXPORT="$RUNNER_TEMP/ios27-image-export"
+        python3 - "$DEVICE/records/ios27-24B119/system-images.json" "$EXPORT" "$TAG" "$RUNNER_TEMP" <<'PY'
+        import json, os, pathlib, subprocess, sys, time
+        record, export, tag, temp = (pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]),
+                                     sys.argv[3], pathlib.Path(sys.argv[4]))
+        repo = os.environ['GH_REPO']
+        def gh(*args, check=True, capture_output=True):
+            return subprocess.run(['gh', '-R', repo, *args], check=check, text=True,
+                                  capture_output=True)
+        view = gh('release', 'view', tag, check=False)
+        if view.returncode:
+            gh('release', 'create', tag,
+               '--title', 'marble iOS 27.2 24B119 install windows',
+               '--notes', 'Rolling assets for installing the 24B119 OS/SystemOS windows on a marble phone. '
+                          'Large decrypted DMGs are split under 2 GiB; reassemble with: '
+                          'cat <name>.part-* > <name> and verify with install-windows.sha256.',
+               '--prerelease', '--latest=false')
+        assets = json.loads(gh('release', 'view', tag, '--json', 'assets').stdout or '{}').get('assets', [])
+        existing = {item['name']: item['size'] for item in assets}
+
+        def upload(path):
+            path = pathlib.Path(path)
+            for attempt in range(3):
+                result = gh('release', 'upload', tag, str(path), '--clobber', check=False)
+                if result.returncode == 0:
+                    print('uploaded', path.name, path.stat().st_size, flush=True)
+                    return
+                print('upload failed for', path.name, 'attempt', attempt + 1, result.stderr[-1500:], flush=True)
+                time.sleep(5)
+            raise SystemExit('could not upload ' + path.name)
+
+        small = {}
+        for path in sorted(export.rglob('*')):
+            if path.is_file() and path.name != 'SHA256SUMS':
+                small[path.name] = path
+        manifest = []
+        images = json.loads(record.read_text())['images']
+        chunk = 1800 * 1024 * 1024
+        part_dir = temp / 'ios27-release-parts'
+        part_dir.mkdir(parents=True, exist_ok=True)
+        for key in ('OS', 'Cryptex1,SystemOS'):
+            item = images[key]
+            source = pathlib.Path(item['path'])
+            size = source.stat().st_size
+            if size != item['bytes']:
+                raise SystemExit('source size differs from record: ' + str(source))
+            manifest.append(f"{item['sha256']}  {source.name}")
+            count = (size + chunk - 1) // chunk
+            for index in range(count):
+                part = part_dir / f'{source.name}.part-{index:02d}'
+                need = min(chunk, size - index * chunk)
+                if existing.get(part.name) == need:
+                    print('release already has', part.name, need, flush=True)
+                else:
+                    with source.open('rb') as reader, part.open('wb') as writer:
+                        reader.seek(index * chunk)
+                        remaining = need
+                        while remaining:
+                            data = reader.read(min(8 << 20, remaining))
+                            if not data:
+                                raise SystemExit('short read from ' + str(source))
+                            writer.write(data)
+                            remaining -= len(data)
+                    upload(part)
+                    part.unlink(missing_ok=True)
+        small['install-windows.sha256'] = part_dir / 'install-windows.sha256'
+        small['install-windows.sha256'].write_text('\n'.join(manifest) + '\n')
+        for name, path in small.items():
+            upload(path)
+        print('Release:', tag, 'assets:', len(existing))
+        PY
+
     - name: Collect packaging diagnostics
       if: ${{ failure() }}
       run: |
@@ -821,7 +1113,7 @@ jobs:
         PRIVATE="$RUNNER_TEMP/ios27-private-inputs"
         DIAG="$RUNNER_TEMP/ios27-image-export/diagnostics"
         mkdir -p "$DIAG"
-        for log in "$OUTPUT"/logs/*.log "$OUTPUT"/candidate/firmware/build.log "$OUTPUT"/firmware/build.log; do
+        for log in "$OUTPUT"/logs/*.log "$OUTPUT"/candidate/firmware/build.log "$OUTPUT"/firmware/build.log "$OUTPUT"/wifi-userspace-fetch.log; do
           [[ -f "$log" ]] || continue
           cp "$log" "$DIAG/"
           echo "===== $log (last 160 lines) ====="
