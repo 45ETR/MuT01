@@ -393,13 +393,13 @@ jobs:
          "dram_size" = "0x400000000"
          "panic_screen" = true
         -"kernel_args" = ["-v", "serial=3", "keepsyms=1", "debug=0x14e", "msgbuf=4194304", "early_console=1", "-no_slto_panic", "cpus=8", "memory-outside=1", "smp=1", "armcpu-self-ipi=1", "armcpu-ipi-intid=1", "armcpu-redist-ipi=1", "marble-ufs=1", "marble-adreno=1", "fb-gpu=1", "fb-bgra=1", "sheng-gpu-addon=1", "diag=1", "marble-display-flip=1", "marble-display-mmio=1", "dpu-scanout=1", "vsync=120", "vsync-fixed=1", "marble-wifi=4", "marble-wifi-service=1", "marble-audio=2", "bluetooth=1", "marble-haptics=2", "rootstage-runtime-usb=0", "marble-native-services=1", "appsync=1", "gpu-addon=1", "gpu-ttbr=2", "gpu-preempt=2", "early-retire=0", "offline-legacy-phase=4", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-transfer=1", "offline-legacy-retire=1", "offline-legacy-cpu-present=1", "offline-legacy-validate=1", "offline-key-events=1", "aks=1", "owner-dataprotect=1", "owner-staged-apps=1", "sheng-aks=1", "sheng-aks-sls=3", "marble-display-scale=3", "marble-ui-identity=1602", "sheng-disable-jobs=com.apple.CommCenter,com.apple.locationd,com.apple.fairplayd.H2", "marble-skip-setup=1", "no-lc=1"]
-        +"kernel_args" = ["-v", "serial=3", "keepsyms=1", "debug=0x14e", "msgbuf=4194304", "early_console=1", "-no_slto_panic", "cpus=8", "memory-outside=1", "smp=1", "armcpu-self-ipi=1", "armcpu-ipi-intid=1", "armcpu-redist-ipi=1", "marble-ufs=1", "marble-adreno=1", "fb-gpu=1", "fb-bgra=1", "sheng-gpu-addon=1", "diag=1", "marble-display-flip=1", "marble-display-mmio=1", "dpu-scanout=1", "vsync=120", "vsync-fixed=1", "marble-wifi=4", "marble-wifi-service=1", "marble-audio=2", "bluetooth=1", "marble-haptics=2", "rootstage-runtime-usb=0", "marble-native-services=1", "appsync=1", "gpu-addon=1", "gpu-ttbr=2", "gpu-preempt=2", "early-retire=0", "offline-legacy-phase=4", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-transfer=1", "offline-legacy-retire=1", "offline-legacy-cpu-present=1", "offline-legacy-validate=1", "offline-key-events=1", "aks=1", "owner-dataprotect=1", "owner-staged-apps=1", "sheng-aks=1", "sheng-aks-sls=3", "marble-display-scale=3", "marble-ui-identity=1602", "marble-ui-icon-scale=110", "marble-ui-label-scale=115", "sheng-disable-jobs=com.apple.CommCenter,com.apple.locationd,com.apple.fairplayd.H2", "marble-skip-setup=1", "no-lc=1"]
+        +"kernel_args" = ["-v", "serial=3", "keepsyms=1", "debug=0x14e", "msgbuf=4194304", "early_console=1", "-no_slto_panic", "cpus=8", "memory-outside=1", "smp=1", "armcpu-self-ipi=1", "armcpu-ipi-intid=1", "armcpu-redist-ipi=1", "marble-ufs=1", "marble-adreno=1", "fb-gpu=1", "fb-bgra=1", "sheng-gpu-addon=1", "diag=1", "marble-display-flip=1", "marble-display-mmio=1", "dpu-scanout=1", "vsync=120", "vsync-fixed=1", "marble-wifi=4", "marble-wifi-service=1", "marble-audio=2", "bluetooth=1", "marble-haptics=2", "rootstage-runtime-usb=0", "marble-native-services=1", "appsync=1", "gpu-addon=1", "gpu-ttbr=2", "gpu-preempt=2", "early-retire=0", "offline-legacy-phase=4", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-transfer=1", "offline-legacy-retire=1", "offline-legacy-cpu-present=1", "offline-legacy-validate=1", "offline-key-events=1", "aks=1", "owner-dataprotect=1", "owner-staged-apps=1", "sheng-aks=1", "sheng-aks-sls=3", "marble-display-scale=3", "marble-ui-identity=1602", "ui-icon=110", "ui-label=115", "sheng-disable-jobs=com.apple.CommCenter,com.apple.locationd,com.apple.fairplayd.H2", "marble-skip-setup=1", "no-lc=1"]
          
          ["payload"."adt"]
          "chip_id" = "8030"
         --- a/package/MarblePhoneUI.m
         +++ b/package/MarblePhoneUI.m
-        @@ -141,9 +141,253 @@
+        @@ -141,9 +141,255 @@
              return ((Class (*)(id, SEL, id, id))binding->original)(self, selector, screen, info);
          }
          
@@ -411,8 +411,11 @@ jobs:
         +// alone produced a narrow grid in the upstream vphone experiments).
         +// Keep the canvas and the screen-type family untouched and scale the metrics
         +// that the layout object returns, by boot-arg controlled percentages:
-        +//   marble-ui-icon-scale=110   (iconImageInfo.size + cornerRadius, percent)
-        +//   marble-ui-label-scale=115  (labelFont point size, percent)
+        +//   ui-icon=110   (iconImageInfo.size + cornerRadius, percent)
+        +//   ui-label=115  (labelFont point size, percent)
+        +// The names are deliberately short: the board kernel command line is already
+        +// ~961 bytes and scripts/pack_ios27.py rejects anything >= 1000 bytes
+        +// (KernelSeed mailbox command-line capacity).
         +// 0 or 100 disables a knob.  SpringBoardHome is resolved at runtime
         +// (objc_lookUpClass/dlsym) so MarbleUI does not link against it.
         +typedef struct {
@@ -453,7 +456,7 @@ jobs:
         +{
         +    int value = __atomic_load_n(&marbleIconScalePercent, __ATOMIC_ACQUIRE);
         +    if (value >= 0) return value;
-        +    value = marblePercentArgument("marble-ui-icon-scale=", 110);
+        +    value = marblePercentArgument("ui-icon=", 110);
         +    __atomic_store_n(&marbleIconScalePercent, value, __ATOMIC_RELEASE);
         +    return value;
         +}
@@ -462,7 +465,7 @@ jobs:
         +{
         +    int value = __atomic_load_n(&marbleLabelScalePercent, __ATOMIC_ACQUIRE);
         +    if (value >= 0) return value;
-        +    value = marblePercentArgument("marble-ui-label-scale=", 115);
+        +    value = marblePercentArgument("ui-label=", 115);
         +    __atomic_store_n(&marbleLabelScalePercent, value, __ATOMIC_RELEASE);
         +    return value;
         +}
@@ -645,7 +648,6 @@ jobs:
         +    NSLog(@"[MarbleGeometry] installed icon=%d%% label=%d%% provider=%p",
         +        marbleIconScale(), marbleLabelScale(), provider);
         +}
-        +
          static void installNativeScreen(void)
          {
              marble_screen_geometry_install();
@@ -657,8 +659,15 @@ jobs:
         grep -q 'standard_height_pixels = 2500' "$DEVICE/profiles/marble-display.toml"
         grep -q "chosen\[0\]\['canvas-width'\]" "$DEVICE/scripts/pack_ios27.py"
         grep -q 'installIconMetrics' "$DEVICE/package/MarblePhoneUI.m"
-        grep -q 'marble-ui-icon-scale=110' "$DEVICE/board.toml"
-        echo 'UI geometry-next applied (1125x2500 canvas request + 110%/115% SpringBoardHome icon/label metrics)'
+        grep -q 'ui-icon=110' "$DEVICE/board.toml"
+        grep -q 'ui-label=115' "$DEVICE/board.toml"
+        python3 - "$DEVICE/board.toml" <<'PY'
+        import sys, tomllib
+        args = ' '.join(tomllib.load(open(sys.argv[1], 'rb'))['payload']['kernel_args'])
+        assert len(args) < 1000, 'kernel command line exceeds KernelSeed mailbox capacity: %d' % len(args)
+        print('board kernel_args length %d (< 1000; --boot-arg bluetooth=0 is same width)' % len(args))
+        PY
+        echo 'UI geometry-next applied (1125x2500 canvas request + 110%/115% SpringBoardHome icon/label metrics; short args ui-icon/ui-label)'
     - name: Check macOS SDK and AEA support
       run: |
         set -euo pipefail
