@@ -1,0 +1,490 @@
+name: Build marble iOS 27 kernel from os27 source (legacy 24B119 seed)
+'on':
+  workflow_dispatch:
+    inputs:
+      source_repository:
+        description: UniXNU_marble repository containing the os27 branch
+        required: false
+        type: string
+        default: FoXLinne/UniXNU_marble
+      source_ref:
+        description: os27 branch or commit to build
+        required: false
+        type: string
+        default: os27
+      legacy_commit:
+        description: legacy port/ios27.2-marble commit supplying the 24B119 seed tree and builders
+        required: false
+        type: string
+        default: afd843a187786ac0e55e765a2c6c1331c2dbead6
+permissions:
+  contents: read
+  actions: read
+jobs:
+  kernel:
+    name: Build os27 kernel (board + core + GPU) and 24B119 prelink
+    runs-on: xcode-27
+    timeout-minutes: 420
+    env:
+      DEVICE: ${{ github.workspace }}/work/UniXNU-marble
+      OS27_SRC: ${{ github.workspace }}/work/os27-src
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble/ios27_24B119
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      KERNEL_ARTIFACT: marble-ios27-os27-kernel-${{ github.run_id }}
+      DEFAULT_KEY: 158a0b91d6d35e17
+    steps:
+    - name: Check out os27 source
+      uses: actions/checkout@v4
+      with:
+        repository: ${{ inputs.source_repository }}
+        ref: ${{ inputs.source_ref }}
+        path: work/os27-src
+        fetch-depth: 1
+        token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
+    - name: Download legacy 24B119 seed tree (afd843a)
+      run: |
+        set -euo pipefail
+        mkdir -p "$GITHUB_WORKSPACE/work" "$RUNNER_TEMP/legacy-dl"
+        archive_url="https://github.com/${{ inputs.source_repository }}/archive/${{ inputs.legacy_commit }}.zip"
+        legacy_src=""
+        if curl --fail --location --retry 6 --retry-all-errors --retry-delay 5 "$archive_url" -o "$RUNNER_TEMP/legacy.zip"; then
+          echo "Downloaded legacy archive: $(du -h "$RUNNER_TEMP/legacy.zip" | cut -f1)"
+          unzip -q "$RUNNER_TEMP/legacy.zip" -d "$RUNNER_TEMP/legacy-dl"
+          legacy_src="$(find "$RUNNER_TEMP/legacy-dl" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+        else
+          echo "::warning::legacy archive download failed, falling back to git fetch by commit"
+          git init -q "$RUNNER_TEMP/legacy-git"
+          git -C "$RUNNER_TEMP/legacy-git" remote add origin "https://github.com/${{ inputs.source_repository }}.git"
+          git -C "$RUNNER_TEMP/legacy-git" fetch --depth 1 origin "${{ inputs.legacy_commit }}"
+          git -C "$RUNNER_TEMP/legacy-git" checkout -q FETCH_HEAD
+          legacy_src="$RUNNER_TEMP/legacy-git"
+        fi
+        test -n "$legacy_src"
+        rm -rf "$DEVICE"
+        mv "$legacy_src" "$DEVICE"
+        test -f "$DEVICE/scripts/ios27_migration.py"
+        test -f "$DEVICE/scripts/build_ios27_drivers.py"
+        test -d "$DEVICE/ios27/sources/XnuPrelink"
+        test -f "$DEVICE/board.toml"
+        test -f "$DEVICE/configs/marble_ios27_defconfig"
+        du -sh "$DEVICE"
+    - name: Check macOS SDK and AEA support
+      run: |
+        set -euo pipefail
+        test -x /usr/bin/aea || { echo 'macOS /usr/bin/aea is required.' >&2; exit 1; }
+        xcodebuild -version
+        xcrun --sdk macosx --show-sdk-path
+        xcrun --sdk iphoneos --show-sdk-path
+        sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+        echo "iPhoneOS SDK: $sdk_version"
+        [[ "$sdk_version" == "27.2" ]] || { echo "Xcode 27.2 iPhoneOS SDK required; found $sdk_version." >&2; exit 1; }
+        python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+    - name: Install build tools
+      run: |
+        set -euo pipefail
+        brew install llvm lld blacktop/tap/ipsw dtc mtools lzfse meson ninja cmake make pkg-config glslang shaderc spirv-tools bison flex
+        if [[ ! -e /opt/homebrew/opt/llvm ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix llvm)" /opt/homebrew/opt/llvm; fi
+        if [[ ! -e /opt/homebrew/opt/lld ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix lld)" /opt/homebrew/opt/lld; fi
+        echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+        echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+        echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+        for formula in glslang shaderc spirv-tools bison flex; do
+          prefix="$(brew --prefix "$formula")"
+          if [[ -d "$prefix/bin" ]]; then echo "$prefix/bin" >> "$GITHUB_PATH"; fi
+        done
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+        sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --default-toolchain none
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+    - name: Install pinned language dependencies
+      run: |
+        set -euo pipefail
+        python3 -m venv "$RUNNER_TEMP/ios27-venv"
+        echo "$RUNNER_TEMP/ios27-venv/bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/ios27-venv/bin/python" -m pip install --upgrade pip
+        "$RUNNER_TEMP/ios27-venv/bin/python" -m pip install -r "$DEVICE/ios27/source/scripts/requirements-adreno-compiler.txt"
+        rustup toolchain install 1.98.0 --profile minimal --component rust-src
+        rustup target add aarch64-apple-ios --toolchain 1.98.0
+    - name: Fetch and verify marble firmware
+      run: |
+        set -euo pipefail
+        FIRMWARE="$DEVICE/.cache/firmware/marble"
+        SOURCE_ROOT="$RUNNER_TEMP/marble-adsp-source"
+        mkdir -p "$SOURCE_ROOT" "$FIRMWARE"
+        commit="eb8f66daf42b856e5e1845848e2b42ea4eea2cdb"
+        base="https://raw.githubusercontent.com/iLtanaka/firmware-xiaomi-marble/$commit/marble"
+        curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.mdt" -o "$SOURCE_ROOT/adsp2.mdt"
+        for number in {0..24}; do
+          index="$(printf '%02d' "$number")"
+          curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.b$index" -o "$SOURCE_ROOT/adsp2.b$index"
+        done
+        curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.b26" -o "$SOURCE_ROOT/adsp2.b26"
+        python3 - "$SOURCE_ROOT" "$FIRMWARE/adsp2.mbn" <<'PY'
+        import pathlib, struct, sys
+        source, output = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+        metadata = (source / 'adsp2.mdt').read_bytes()
+        if len(metadata) < 52 or metadata[:6] != b'\x7fELF\x01\x01':
+            raise SystemExit('Expected little-endian ELF32 adsp2.mdt')
+        offset = struct.unpack_from('<I', metadata, 28)[0]
+        stride, count = struct.unpack_from('<HH', metadata, 42)
+        if stride != 32 or not 0 < count <= 64 or offset + stride * count > len(metadata):
+            raise SystemExit('Invalid ADSP MDT program headers')
+        segments = []
+        for index in range(count):
+            header = struct.unpack_from('<8I', metadata, offset + stride * index)
+            start, size = header[1], header[4]
+            if not size:
+                continue
+            data = (source / f'adsp2.b{index:02d}').read_bytes()
+            if len(data) != size or start + size > 0x3100000:
+                raise SystemExit(f'adsp2.b{index:02d} differs from MDT geometry')
+            segments.append((start, data))
+        if not segments:
+            raise SystemExit('No non-empty ADSP segments found')
+        image = bytearray(max(start + len(data) for start, data in segments))
+        for start, data in segments:
+            image[start:start + len(data)] = data
+        if image[:offset + stride * count] != metadata[:offset + stride * count]:
+            raise SystemExit('adsp2.b00 does not match the MDT headers')
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(image)
+        print(f'{output}: {len(image)} bytes')
+        PY
+        python3 - "$FIRMWARE" <<'PY'
+        import hashlib, pathlib, sys, urllib.request
+        root = pathlib.Path(sys.argv[1])
+        # gmu/sqe come from the uvite vendor tree; zap.mbn from topaz, matching
+        # records/adreno725_firmware.json and records/adreno_zap.json pins.
+        files = [
+            ('gmu_gen70000.bin', '3b74d39ab530d83ec2b5ebde2d7aca5c5ce5284e',
+             'b2d3f0e2a98fd6259ab9ffef16df63265542e6cc9a970d53d476e823d432042a'),
+            ('a730_sqe.fw', '3b74d39ab530d83ec2b5ebde2d7aca5c5ce5284e',
+             'e67d1829f57fc8326d806234b932dc3b78e28a9940df34c70752f17d5f38b7aa'),
+            ('a730_zap.mbn', 'b3503b57d704fe38d76089bd5b2d9f68c76e25f9',
+             'f03e732d07046c01250998d7f1ee2a2fae3e3ae28872320cdd38334e60e9a10e'),
+        ]
+        for name, commit, expected in files:
+            target = root / name
+            url = ('https://raw.githubusercontent.com/adithya2306/'
+                   f'proprietary_vendor_xiaomi_marble/{commit}/proprietary/vendor/firmware/{name}')
+            if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != expected:
+                with urllib.request.urlopen(url, timeout=120) as response:
+                    target.write_bytes(response.read())
+            digest = hashlib.sha256(target.read_bytes()).hexdigest()
+            if digest != expected:
+                raise SystemExit(f'{name} SHA-256 mismatch: {digest}')
+            print(f'{target}: {target.stat().st_size} bytes {digest}')
+        PY
+        test -s "$FIRMWARE/adsp2.mbn"
+        shasum -a 256 "$FIRMWARE"/*
+    - name: Fetch pinned 24B119 IPSW assets
+      run: |
+        set -euo pipefail
+        mkdir -p "$OUTPUT"
+        python3 "$DEVICE/scripts/ios27_migration.py" fetch --output "$OUTPUT"
+    - name: Fetch pinned Apple references and prepare legacy tree
+      run: |
+        set -euo pipefail
+        mkdir -p "$OUTPUT"
+        python3 "$DEVICE/scripts/ios27_migration.py" references --output "$OUTPUT" 2>&1 | tee "$OUTPUT/references.log"
+        python3 "$DEVICE/scripts/ios27_migration.py" prepare --output "$OUTPUT" 2>&1 | tee "$OUTPUT/prepare.log"
+        test -f "$OUTPUT/tree/scripts/build-xnu-4k-baseline.sh"
+        test -f "$OUTPUT/tree/scripts/build-fileset-release-reference.py"
+    - name: Build WCN6855 Wi-Fi kernel objects
+      env:
+        UNIXNU_XNU_ARCH: arm64e
+        UNIXNU_IOS_VERSION: '27.2'
+      run: |
+        set -euo pipefail
+        WIFI="$OUTPUT/wifi"
+        rm -rf "$WIFI/Ath12kWifi" "$WIFI/objects"
+        mkdir -p "$WIFI"
+        cp -R "$DEVICE/ios27/sources/Ath12kWifi" "$WIFI/Ath12kWifi"
+        # releng/15.1 has advanced past the locked FreeBSD commit, so a plain
+        # --depth 1 branch clone fails the exact-revision check in
+        # fetch-sources.py. Detach a shallow sparse checkout at the pinned
+        # commit instead; the helper then verifies and reuses it.
+        python3 - "$WIFI/Ath12kWifi/tools/source-lock.json" "$WIFI/Ath12kWifi/deps/freebsd" <<'PY'
+        import json, pathlib, shutil, subprocess, sys
+        lock = json.loads(pathlib.Path(sys.argv[1]).read_text())['freebsd']
+        directory = pathlib.Path(sys.argv[2])
+        if not directory.exists():
+            directory.parent.mkdir(parents=True, exist_ok=True)
+            base = ['git', 'clone', '--quiet', '--no-checkout', '--filter=blob:none',
+                    '--sparse', '--branch', lock['ref']]
+            try:
+                subprocess.run(base + ['--shallow-since=2026-10-01T00:00:00Z',
+                                       lock['url'], str(directory)], check=True)
+            except subprocess.CalledProcessError:
+                shutil.rmtree(directory, ignore_errors=True)
+                subprocess.run(base + ['--depth=100', lock['url'], str(directory)], check=True)
+            subprocess.run(['git', '-C', str(directory), 'checkout', '--quiet',
+                            '--detach', lock['commit']], check=True)
+            subprocess.run(['git', '-C', str(directory), 'sparse-checkout', 'set', '--no-cone',
+                            *lock['paths']], check=True)
+        actual = subprocess.check_output(
+            ['git', '-C', str(directory), 'rev-parse', 'HEAD'], text=True).strip()
+        if actual != lock['commit']:
+            raise SystemExit(f"freebsd checkout differs: {actual}")
+        print('freebsd pinned source ready:', actual)
+        PY
+        if ! python3 "$DEVICE/scripts/build_marble_wifi.py" "$WIFI/Ath12kWifi" "$WIFI/objects" \
+            > "$OUTPUT/wifi-build.log" 2>&1; then
+          tail -n 200 "$OUTPUT/wifi-build.log"
+          exit 1
+        fi
+        test -s "$WIFI/objects/build-report.json"
+        ls "$WIFI/objects"/*.o | wc -l
+    - name: Build legacy 24B119 seed kernel and compile records
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        RELEASE_OBJ="$OUTPUT/tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837"
+        kernel_done=0
+        if python3 "$DEVICE/scripts/ios27_migration.py" kernel --output "$OUTPUT" \
+            > "$OUTPUT/kernel-pass1.log" 2>&1; then
+          kernel_done=1
+        else
+          tail -n 40 "$OUTPUT/kernel-pass1.log" || true
+          if [[ ! -f "$OUTPUT/logs/kernel-release.log" || ! -f "$RELEASE_OBJ/all-kpi.exp" ]]; then
+            echo "Legacy kernel pass 1 failed before RELEASE compilation completed." >&2
+            tail -n 160 "$OUTPUT/kernel-pass1.log" || true
+            [[ -f "$OUTPUT/logs/kernel-release.log" ]] && tail -n 120 "$OUTPUT/logs/kernel-release.log" || true
+            exit 1
+          fi
+          echo "Legacy kernel pass 1 produced RELEASE compile records; rerunning with RELEASE records and filtered exports."
+        fi
+        if [[ "$kernel_done" -eq 0 ]]; then
+          python3 "$DEVICE/scripts/ios27_migration.py" kernel --output "$OUTPUT" 2>&1 | tee "$OUTPUT/kernel-pass2.log"
+        fi
+        test -f "$OUTPUT/kernel.native.macho"
+        test -f "$RELEASE_OBJ/ltolink.filelist"
+    - name: Normalize xnu patch identity and verify os27 inputs
+      run: |
+        set -euo pipefail
+        RECORDS="$OUTPUT/records/ios27-24B119/applied-patches.json"
+        test -f "$RECORDS"
+        CI_KEY="$(python3 - "$RECORDS" <<'PY'
+        import hashlib, json, sys
+        record = json.load(open(sys.argv[1]))
+        identity = hashlib.sha256(json.dumps({'xnu': record['xnu'], 'patches': record['patches']},
+                                             sort_keys=True).encode()).hexdigest()
+        print(identity[:16])
+        PY
+        )"
+        echo "CI xnu patch identity: $CI_KEY"
+        XNU_WORK="$OUTPUT/xnu-work"
+        if [[ ! -d "$XNU_WORK/$CI_KEY" ]]; then
+          XNU_WORK="$OUTPUT/tree/.cache/xnu-work"
+        fi
+        test -d "$XNU_WORK/$CI_KEY"
+        if [[ "$CI_KEY" != "$DEFAULT_KEY" ]]; then
+          ln -sfn "$CI_KEY" "$XNU_WORK/$DEFAULT_KEY"
+        fi
+        test -f "$XNU_WORK/$DEFAULT_KEY/bsd/kern/ubc_subr.c"
+        RELEASE_OBJ="$OUTPUT/tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837"
+        {
+          echo "ci_key=$CI_KEY"
+          echo "default_key=$DEFAULT_KEY"
+          echo "xnu_work=$XNU_WORK/$DEFAULT_KEY"
+        } > "$OUTPUT/os27-identity.txt"
+        cat "$OUTPUT/os27-identity.txt"
+        REQUIRED=(
+          "$XNU_WORK/$DEFAULT_KEY/bsd/kern/ubc_subr.c"
+          "$XNU_WORK/$DEFAULT_KEY/osfmk/arm64/cpu.c"
+          "$RELEASE_OBJ/ltolink.filelist"
+          "$RELEASE_OBJ/nonlto.o"
+          "$RELEASE_OBJ/.LDFLAGS"
+          "$OUTPUT/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json"
+          "$OUTPUT/marble-boot/obj/MarbleCpu.command.json"
+          "$OUTPUT/marble-boot/obj/firmware.o"
+          "$OUTPUT/marble-boot/obj/original-bindings-code.o"
+          "$OUTPUT/marble-storage/generated/IOBlockStorageDevice.cpp"
+        )
+        SOFT=(
+          "$RELEASE_OBJ/justlto.o"
+          "$OUTPUT/marble-boot/obj/original-bindings-data.o"
+          "$OUTPUT/marble-gpu/obj/MarbleMetal.command.json"
+          "$OUTPUT/marble-gpu/obj/firmware.o"
+          "$OUTPUT/marble-gpu/obj/original-bindings-code.o"
+          "$OUTPUT/marble-storage/obj/firmware.o"
+          "$OUTPUT/marble-boot/obj/MarbleMetal.command.json"
+          "$OUTPUT/marble-boot/obj/MarbleDisplay.command.json"
+        )
+        {
+          for f in "${REQUIRED[@]}"; do
+            if [[ -e "$f" ]]; then echo "OK      $f"; else echo "MISSING $f"; fi
+          done
+          for f in "${SOFT[@]}"; do
+            if [[ -e "$f" ]]; then echo "present $f"; else echo "absent  $f"; fi
+          done
+          echo '--- tree/build/xnu layout ---'
+          find "$OUTPUT/tree/build/xnu" -maxdepth 2 -mindepth 1 2>/dev/null | sort | head -40 || true
+          echo '--- release link dir ---'
+          ls -la "$RELEASE_OBJ/mach.release.bcm2837.link" 2>/dev/null | head -20 || true
+          echo '--- marble obj counts ---'
+          for family in marble-boot marble-storage marble-gpu; do
+            echo "$family $(ls "$OUTPUT/$family/obj"/*.command.json 2>/dev/null | wc -l | tr -d ' ') command.json, $(ls "$OUTPUT/$family/obj"/*.o 2>/dev/null | wc -l | tr -d ' ') objects"
+          done
+        } > "$OUTPUT/os27-inputs.txt"
+        cat "$OUTPUT/os27-inputs.txt"
+        missing=0
+        for f in "${REQUIRED[@]}"; do
+          if [[ ! -e "$f" ]]; then echo "required os27 input missing: $f" >&2; missing=1; fi
+        done
+        if [[ "$missing" -ne 0 ]]; then
+          find "$OUTPUT" -maxdepth 4 \( -name '*.command.json' -o -name 'firmware.o' -o -name 'original-bindings-*' \) 2>/dev/null | head -30 >&2 || true
+          exit 1
+        fi
+    - name: Swap in os27 tree (ios27/source and ios27/sources bridges)
+      run: |
+        set -euo pipefail
+        OLD="$GITHUB_WORKSPACE/work/UniXNU-marble-afd843a"
+        rm -rf "$OLD"
+        mv "$DEVICE" "$OLD"
+        mkdir -p "$DEVICE"
+        cp -a "$OS27_SRC/." "$DEVICE/"
+        if [[ -d "$OLD/.cache" ]]; then
+          cp -a "$OLD/.cache" "$DEVICE/.cache"
+        fi
+        mkdir -p "$DEVICE/ios27"
+        ln -sfn ../ios18/source "$DEVICE/ios27/source"
+        ln -sfn ../ios18/sources "$DEVICE/ios27/sources"
+        test -f "$DEVICE/scripts/build_ios27_board.py"
+        test -f "$DEVICE/profiles/os/ios-27.2-24B119/profile.toml"
+        test -f "$DEVICE/profiles/os/ios-27.2-24B119/board.toml"
+        test -f "$DEVICE/patches/ios27/IOCPU.patch"
+        test -d "$DEVICE/ios18/sources/QcomIris/src"
+        test -f "$OLD/scripts/ios27_migration.py"
+        # legacy record paths that mention ios27/source or ios27/sources now resolve to
+        # the os27 tree through the symlinks above; report anything left under the old
+        # tree prefix for visibility.
+        LEFTOVER="$OUTPUT/legacy-records-path-scan.txt"
+        {
+          echo '--- records pointing at the moved legacy tree ---'
+          grep -RIl "UniXNU-marble-afd843a" "$OUTPUT/marble-boot/obj" "$OUTPUT/marble-gpu/obj" "$OUTPUT/marble-storage/obj" "$OUTPUT/tree/build/xnu/ios-release-obj" 2>/dev/null | head -20 || true
+          echo '--- records mentioning ios27/source ---'
+          grep -RIl "ios27/source" "$OUTPUT/marble-boot/obj" "$OUTPUT/marble-gpu/obj" "$OUTPUT/marble-storage/obj" 2>/dev/null | head -20 || true
+          echo '--- records mentioning the old author prefix ---'
+          grep -RIl "/Volumes/" "$OUTPUT/marble-boot/obj" "$OUTPUT/marble-gpu/obj" 2>/dev/null | head -20 || true
+        } > "$LEFTOVER"
+        cat "$LEFTOVER"
+        echo "os27 tree ready: $(git -C "$DEVICE" rev-parse --short HEAD 2>/dev/null || echo no-git)"
+    - name: Fetch QcomIris sources and build os27 board/core/GPU kernel
+      run: |
+        set -euo pipefail
+        mkdir -p "$OUTPUT/logs"
+        cd "$DEVICE"
+        python3 ios18/sources/QcomIris/tools/fetch-sources.py > "$OUTPUT/logs/qcomiris-fetch.log" 2>&1 || { tail -n 80 "$OUTPUT/logs/qcomiris-fetch.log"; exit 1; }
+        tail -n 3 "$OUTPUT/logs/qcomiris-fetch.log"
+        python3 scripts/build_ios27_board.py > "$OUTPUT/logs/os27-board.log" 2>&1 || { tail -n 240 "$OUTPUT/logs/os27-board.log"; exit 1; }
+        tail -n 25 "$OUTPUT/logs/os27-board.log" || true
+        ls -l "$OUTPUT/os27/aligned-build/kernel.native.macho"
+        shasum -a 256 "$OUTPUT/os27/aligned-build/kernel.native.macho"
+    - name: Build fileset reference and prelink with the os27 prelinker
+      run: |
+        set -euo pipefail
+        cd "$DEVICE"
+        REF="$OUTPUT/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf"
+        rm -f "$REF"
+        python3 "$OUTPUT/tree/scripts/build-fileset-release-reference.py" --tree "$OUTPUT/tree" --lto > "$OUTPUT/logs/fileset-reference.log" 2>&1 || { tail -n 160 "$OUTPUT/logs/fileset-reference.log"; exit 1; }
+        test -f "$REF"
+        tail -n 5 "$OUTPUT/logs/fileset-reference.log" || true
+        NATIVE="$OUTPUT/os27/aligned-build/kernel.native.macho"
+        python3 scripts/ios27_prelink.py \
+          --kernelcache "$OUTPUT/ipsw/24B119/kernelcache.decompressed" \
+          --native "$NATIVE" \
+          --reference "$REF" \
+          --work "$OUTPUT/prelink-work" \
+          --out "$OUTPUT/prelink-candidate/kernel.fileset.macho" \
+          > "$OUTPUT/logs/os27-prelink.log" 2>&1 || { tail -n 140 "$OUTPUT/logs/os27-prelink.log"; exit 1; }
+        tail -n 30 "$OUTPUT/logs/os27-prelink.log"
+        python3 - "$OUTPUT/prelink-work/records/prelink-mapping.json" <<'PY'
+        import json, sys
+        payload = json.load(open(sys.argv[1]))
+        summary = payload.get('summary', {})
+        print('prelink status:', payload.get('status'))
+        print('prelink summary:', {k: summary.get(k) for k in ('mapping_complete', 'runtime_qualified', 'loadable', 'missing_references', 'stubbed_references')})
+        assert payload.get('status') in ('candidate-complete', 'mapped-not-loadable'), payload.get('status')
+        assert payload.get('report', {}).get('candidate_written') is True
+        assert summary.get('mapping_complete') is True
+        assert not summary.get('missing_targets'), summary.get('missing_targets')
+        assert not summary.get('stubbed_targets'), summary.get('stubbed_targets')
+        PY
+    - name: Stage os27 kernel outputs
+      run: |
+        set -euo pipefail
+        STAGE="$RUNNER_TEMP/ios27-kernel-export"
+        rm -rf "$STAGE"
+        mkdir -p "$STAGE"
+        cp "$OUTPUT/os27/aligned-build/kernel.native.macho" "$STAGE/"
+        cp "$OUTPUT/prelink-candidate/kernel.fileset.macho" "$STAGE/"
+        cp "$OUTPUT/prelink-candidate/kernel.fileset.json" "$STAGE/" 2>/dev/null || true
+        cp "$OUTPUT/prelink-work/records/prelink-mapping.json" "$STAGE/"
+        cp "$OUTPUT/records/ios27-24B119/applied-patches.json" "$STAGE/"
+        cp "$OUTPUT/os27-inputs.txt" "$STAGE/" 2>/dev/null || true
+        cp "$OUTPUT/os27-identity.txt" "$STAGE/" 2>/dev/null || true
+        {
+          echo "os27_source_repository=${{ inputs.source_repository }}"
+          echo "os27_source_ref=${{ inputs.source_ref }}"
+          echo "legacy_commit=${{ inputs.legacy_commit }}"
+          echo "run_id=${{ github.run_id }}"
+          echo "run_attempt=${{ github.run_attempt }}"
+          echo "sha=${{ github.sha }}"
+        } > "$STAGE/BUILD-INFO.txt"
+        shasum -a 256 "$STAGE"/* > "$STAGE/SHA256SUMS"
+        ls -l "$STAGE"
+        cat "$STAGE/SHA256SUMS"
+    - name: Collect kernel build diagnostics
+      if: ${{ failure() }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        DIAG="$RUNNER_TEMP/ios27-kernel-export/diagnostics"
+        mkdir -p "$DIAG"
+        for extra in "$OUTPUT/kernel-pass1.log" "$OUTPUT/kernel-pass2.log" "$OUTPUT/kernel.native.json" \
+            "$OUTPUT/references.log" "$OUTPUT/prepare.log" "$OUTPUT/os27-inputs.txt" "$OUTPUT/os27-identity.txt" \
+            "$OUTPUT/legacy-records-path-scan.txt" "$OUTPUT/wifi-build.log"; do
+          if [[ -f "$extra" ]]; then cp "$extra" "$DIAG/"; fi
+        done
+        if [[ -d "$OUTPUT/logs" ]]; then
+          for log in "$OUTPUT"/logs/*.log; do
+            [[ -f "$log" ]] || continue
+            cp "$log" "$DIAG/"
+            echo "===== $log (last 140 lines) ====="
+            tail -n 140 "$log"
+          done
+        fi
+        if [[ -d "$OUTPUT/prelink-work/records" ]]; then
+          cp -a "$OUTPUT/prelink-work/records" "$DIAG/prelink-records" || true
+        fi
+        if [[ -d "$OUTPUT/tree/build/xnu/fileset-reference" ]]; then
+          cp -a "$OUTPUT/tree/build/xnu/fileset-reference"/*.log "$DIAG/" 2>/dev/null || true
+        fi
+        if [[ -d "$OUTPUT/tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837" ]]; then
+          ls -la "$OUTPUT/tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837" | head -40 || true
+        fi
+        echo "===== kernel-pass1 tail ====="
+        tail -n 120 "$OUTPUT/kernel-pass1.log" 2>/dev/null || true
+        echo "===== kernel-pass2 tail ====="
+        tail -n 120 "$OUTPUT/kernel-pass2.log" 2>/dev/null || true
+        for family in marble-boot marble-storage marble-gpu; do
+          if [[ -f "$OUTPUT/$family/build-report.json" ]]; then
+            mkdir -p "$DIAG/driver-reports/$family"
+            cp "$OUTPUT/$family/build-report.json" "$DIAG/driver-reports/$family/"
+          fi
+        done
+        if [[ -d "$OUTPUT/os27" ]]; then
+          find "$OUTPUT/os27" -maxdepth 3 -name '*.log' -o -maxdepth 3 -name '*.a' 2>/dev/null | head -40 || true
+        fi
+    - name: Upload os27 kernel outputs
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ env.KERNEL_ARTIFACT }}
+        path: ${{ runner.temp }}/ios27-kernel-export/
+        if-no-files-found: warn
+        retention-days: 7
+      if: ${{ always() }}
