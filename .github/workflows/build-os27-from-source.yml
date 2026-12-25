@@ -69,7 +69,6 @@ jobs:
       DEVICE: ${{ github.workspace }}/work/UniXNU
       OS27_SRC: ${{ github.workspace }}/work/os27-src
       OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble/ios27_24B119
-      STAGE_SDK: ${{ runner.temp }}/sdk-export
     steps:
     - name: Check out workflow tools
       uses: actions/checkout@v4
@@ -483,10 +482,10 @@ jobs:
     - name: Map producer output into inputs/sdk and inputs/kernel
       run: |
         set -euo pipefail
-        mkdir -p "$STAGE_SDK"
+        mkdir -p "$RUNNER_TEMP/sdk-export"
         python3 "$WS/ci/make_inputs_sdk.py" --output "$OUTPUT" --root "$ROOT"
-        tar -C "$ROOT/inputs" -cf - sdk kernel | tar -C "$STAGE_SDK" -xf -
-        cp "$ROOT/inputs-sdk-report.json" "$STAGE_SDK/"
+        tar -C "$ROOT/inputs" -cf - sdk kernel | tar -C "$RUNNER_TEMP/sdk-export" -xf -
+        cp "$ROOT/inputs-sdk-report.json" "$RUNNER_TEMP/sdk-export/"
         echo "sdk inputs:"
         du -sh "$ROOT/inputs/sdk" "$ROOT/inputs/kernel"
     - name: Collect sdk build diagnostics
@@ -494,7 +493,7 @@ jobs:
       shell: bash
       run: |
         set -euo pipefail
-        DIAG="$STAGE_SDK/diagnostics"
+        DIAG="$RUNNER_TEMP/sdk-export/diagnostics"
         mkdir -p "$DIAG"
         for extra in "$OUTPUT/kernel-pass1.log" "$OUTPUT/kernel-pass2.log" "$OUTPUT/kernel.native.json" \
             "$OUTPUT/references.log" "$OUTPUT/prepare.log" "$OUTPUT/os27-inputs.txt" "$OUTPUT/os27-identity.txt" \
