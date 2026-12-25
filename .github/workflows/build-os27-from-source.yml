@@ -1,48 +1,134 @@
-name: Build marble iOS 27 kernel from os27 source (legacy 24B119 seed)
-'on':
+name: Build marble iOS 27 universal (inputs + development image)
+on:
   workflow_dispatch:
     inputs:
       source_repository:
-        description: UniXNU_marble repository containing the os27 branch
+        description: UniXNU_marble repository
         required: false
         type: string
         default: FoXLinne/UniXNU_marble
       source_ref:
-        description: os27 branch or commit to build
+        description: consumer os27 commit (438d4590 new build_device.py system)
         required: false
         type: string
-        default: os27
+        default: 438d4590fabb76789476637a6bb3ebe29b6db168
+      os27_legacy_ref:
+        description: last legacy-layout os27 commit used for producer board/core/GPU build
+        required: false
+        type: string
+        default: 3927d9eada6ff109341f8ae2b8ab5f5ed1aa7b67
       legacy_commit:
-        description: legacy port/ios27.2-marble commit supplying the 24B119 seed tree and builders
+        description: legacy port/ios27.2-marble commit (afd843a seed tree)
         required: false
         type: string
         default: afd843a187786ac0e55e765a2c6c1331c2dbead6
+      ipsw_24c101_url:
+        description: iPhone12,1 27.3.1 24C101 restore IPSW URL (empty = query ipsw.me)
+        required: false
+        type: string
+        default: ''
+      unique_chip_id:
+        description: software platform identity seed (u64 hex) written to inputs/identity.adt
+        required: false
+        type: string
+        default: 1a2b3c4d5e6f7788
+      sensor_registry_url:
+        description: tar/zip with stock marble vendor sensor configs (_etc_sensors_config.lst + files)
+        required: false
+        type: string
+        default: ''
+      ui_identity_url:
+        description: DeviceTree.d37ap.raw.im4p (sha 6c219a2e...) for the UI identity
+        required: false
+        type: string
+        default: ''
+      voice_packs_url:
+        description: tar.gz with packs/single.pack (+ dual/rve) voice calibration packs
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
   actions: read
+concurrency:
+  group: marble-ios27-universal
+  cancel-in-progress: false
+env:
+  WS: ${{ github.workspace }}
+  ROOT: ${{ github.workspace }}/outputs/UniXNU_marble
+  MARBLE_OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALL_CLEANUP: '1'
 jobs:
-  kernel:
-    name: Build os27 kernel (board + core + GPU) and 24B119 prelink
+  sdk:
+    name: Build os27 kernel SDK inputs (legacy producer -> inputs/sdk, inputs/kernel)
     runs-on: xcode-27
-    timeout-minutes: 420
+    timeout-minutes: 360
     env:
-      DEVICE: ${{ github.workspace }}/work/UniXNU-marble
+      DEVICE: ${{ github.workspace }}/work/UniXNU
       OS27_SRC: ${{ github.workspace }}/work/os27-src
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble/ios27_24B119
-      HOMEBREW_NO_AUTO_UPDATE: '1'
-      HOMEBREW_NO_INSTALL_CLEANUP: '1'
-      KERNEL_ARTIFACT: marble-ios27-os27-kernel-${{ github.run_id }}
-      DEFAULT_KEY: 158a0b91d6d35e17
+      STAGE_SDK: ${{ runner.temp }}/sdk-export
     steps:
-    - name: Check out os27 source
+    - name: Check out workflow tools
+      uses: actions/checkout@v4
+      with:
+        path: tools-repo
+        fetch-depth: 1
+        sparse-checkout: ci
+    - name: Expose workflow helper scripts
+      run: |
+        set -euo pipefail
+        rm -rf "$WS/ci"
+        ln -sfn "$WS/tools-repo/ci" "$WS/ci"
+        test -f "$WS/ci/make_inputs_sdk.py"
+        test -f "$WS/ci/make_inputs_sys.py"
+        test -f "$WS/ci/make_inputs_runtime.py"
+        test -f "$WS/ci/fetch_ath12k_sources.py"
+        ls -la "$WS/ci"
+    - name: Check out os27 legacy source (3927d9ea era)
       uses: actions/checkout@v4
       with:
         repository: ${{ inputs.source_repository }}
-        ref: ${{ inputs.source_ref }}
+        ref: ${{ inputs.os27_legacy_ref }}
         path: work/os27-src
         fetch-depth: 1
         token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
+    - name: Verify os27 legacy source layout
+      run: |
+        set -euo pipefail
+        # os27 HEAD moved to the new build_device.py system; this workflow still needs
+        # the legacy ios18/ + build_ios27_* layout. Fail in seconds instead of after
+        # the 1.5-3 h legacy seed build.
+        required=(
+          "scripts/build_ios27_board.py"
+          "scripts/build_ios27_core.py"
+          "scripts/build_ios27_gpu_kernel.py"
+          "scripts/ios27_prelink.py"
+          "scripts/ios27_target.py"
+          "ios18/source"
+          "ios18/sources/QcomIris/src"
+          "ios18/sources/XnuPrelink"
+          "profiles/os/ios-27.2-24B119/profile.toml"
+          "profiles/os/ios-27.2-24B119/board.toml"
+          "patches/ios27/IOCPU.patch"
+        )
+        missing=0
+        for path in "${required[@]}"; do
+          if [[ -e "$OS27_SRC/$path" ]]; then
+            echo "OK      $path"
+          else
+            echo "MISSING $path"
+            missing=1
+          fi
+        done
+        if [[ "$missing" -ne 0 ]]; then
+          echo "os27 ref '${{ inputs.os27_legacy_ref }}' does not ship the legacy ios18/ + build_ios27_* layout." >&2
+          echo "Pin source_ref to 3927d9eada6ff109341f8ae2b8ab5f5ed1aa7b67 (last legacy-layout os27 commit)." >&2
+          exit 1
+        fi
+        echo "os27 source: $(git -C "$OS27_SRC" rev-parse HEAD 2>/dev/null || echo no-git)"
     - name: Download legacy 24B119 seed tree (afd843a)
       run: |
         set -euo pipefail
@@ -342,7 +428,7 @@ jobs:
     - name: Swap in os27 tree (ios27/source and ios27/sources bridges)
       run: |
         set -euo pipefail
-        OLD="$GITHUB_WORKSPACE/work/UniXNU-marble-afd843a"
+        OLD="$GITHUB_WORKSPACE/work/UniXNU-afd843a"
         rm -rf "$OLD"
         mv "$DEVICE" "$OLD"
         mkdir -p "$DEVICE"
@@ -365,7 +451,7 @@ jobs:
         LEFTOVER="$OUTPUT/legacy-records-path-scan.txt"
         {
           echo '--- records pointing at the moved legacy tree ---'
-          grep -RIl "UniXNU-marble-afd843a" "$OUTPUT/marble-boot/obj" "$OUTPUT/marble-gpu/obj" "$OUTPUT/marble-storage/obj" "$OUTPUT/tree/build/xnu/ios-release-obj" 2>/dev/null | head -20 || true
+          grep -RIl "UniXNU-afd843a" "$OUTPUT/marble-boot/obj" "$OUTPUT/marble-gpu/obj" "$OUTPUT/marble-storage/obj" "$OUTPUT/tree/build/xnu/ios-release-obj" 2>/dev/null | head -20 || true
           echo '--- records mentioning ios27/source ---'
           grep -RIl "ios27/source" "$OUTPUT/marble-boot/obj" "$OUTPUT/marble-gpu/obj" "$OUTPUT/marble-storage/obj" 2>/dev/null | head -20 || true
           echo '--- records mentioning the old author prefix ---'
@@ -384,107 +470,716 @@ jobs:
         tail -n 25 "$OUTPUT/logs/os27-board.log" || true
         ls -l "$OUTPUT/os27/aligned-build/kernel.native.macho"
         shasum -a 256 "$OUTPUT/os27/aligned-build/kernel.native.macho"
-    - name: Build fileset reference and prelink with the os27 prelinker
+    - name: Build fileset release reference (no prelink)
       run: |
         set -euo pipefail
         cd "$DEVICE"
         REF="$OUTPUT/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf"
         rm -f "$REF"
-        python3 "$OUTPUT/tree/scripts/build-fileset-release-reference.py" --tree "$OUTPUT/tree" --lto > "$OUTPUT/logs/fileset-reference.log" 2>&1 || { tail -n 160 "$OUTPUT/logs/fileset-reference.log"; exit 1; }
+        python3 "$OUTPUT/tree/scripts/build-fileset-release-reference.py" --tree "$OUTPUT/tree" --lto \
+          > "$OUTPUT/logs/fileset-reference.log" 2>&1 || { tail -n 160 "$OUTPUT/logs/fileset-reference.log"; exit 1; }
         test -f "$REF"
         tail -n 5 "$OUTPUT/logs/fileset-reference.log" || true
-        NATIVE="$OUTPUT/os27/aligned-build/kernel.native.macho"
-        python3 scripts/ios27_prelink.py \
-          --kernelcache "$OUTPUT/ipsw/24B119/kernelcache.decompressed" \
-          --native "$NATIVE" \
-          --reference "$REF" \
-          --work "$OUTPUT/prelink-work" \
-          --out "$OUTPUT/prelink-candidate/kernel.fileset.macho" \
-          > "$OUTPUT/logs/os27-prelink.log" 2>&1 || { tail -n 140 "$OUTPUT/logs/os27-prelink.log"; exit 1; }
-        tail -n 30 "$OUTPUT/logs/os27-prelink.log"
-        python3 - "$OUTPUT/prelink-work/records/prelink-mapping.json" <<'PY'
-        import json, sys
-        payload = json.load(open(sys.argv[1]))
-        summary = payload.get('summary', {})
-        print('prelink status:', payload.get('status'))
-        print('prelink summary:', {k: summary.get(k) for k in ('mapping_complete', 'runtime_qualified', 'loadable', 'missing_references', 'stubbed_references')})
-        assert payload.get('status') in ('candidate-complete', 'mapped-not-loadable'), payload.get('status')
-        assert payload.get('report', {}).get('candidate_written') is True
-        assert summary.get('mapping_complete') is True
-        assert not summary.get('missing_targets'), summary.get('missing_targets')
-        assert not summary.get('stubbed_targets'), summary.get('stubbed_targets')
-        PY
-    - name: Stage os27 kernel outputs
+    - name: Map producer output into inputs/sdk and inputs/kernel
       run: |
         set -euo pipefail
-        STAGE="$RUNNER_TEMP/ios27-kernel-export"
-        rm -rf "$STAGE"
-        mkdir -p "$STAGE"
-        cp "$OUTPUT/os27/aligned-build/kernel.native.macho" "$STAGE/"
-        cp "$OUTPUT/prelink-candidate/kernel.fileset.macho" "$STAGE/"
-        cp "$OUTPUT/prelink-candidate/kernel.fileset.json" "$STAGE/" 2>/dev/null || true
-        cp "$OUTPUT/prelink-work/records/prelink-mapping.json" "$STAGE/"
-        cp "$OUTPUT/records/ios27-24B119/applied-patches.json" "$STAGE/"
-        cp "$OUTPUT/os27-inputs.txt" "$STAGE/" 2>/dev/null || true
-        cp "$OUTPUT/os27-identity.txt" "$STAGE/" 2>/dev/null || true
-        {
-          echo "os27_source_repository=${{ inputs.source_repository }}"
-          echo "os27_source_ref=${{ inputs.source_ref }}"
-          echo "legacy_commit=${{ inputs.legacy_commit }}"
-          echo "run_id=${{ github.run_id }}"
-          echo "run_attempt=${{ github.run_attempt }}"
-          echo "sha=${{ github.sha }}"
-        } > "$STAGE/BUILD-INFO.txt"
-        shasum -a 256 "$STAGE"/* > "$STAGE/SHA256SUMS"
-        ls -l "$STAGE"
-        cat "$STAGE/SHA256SUMS"
-    - name: Collect kernel build diagnostics
+        mkdir -p "$STAGE_SDK"
+        python3 "$WS/ci/make_inputs_sdk.py" --output "$OUTPUT" --root "$ROOT"
+        tar -C "$ROOT/inputs" -cf - sdk kernel | tar -C "$STAGE_SDK" -xf -
+        cp "$ROOT/inputs-sdk-report.json" "$STAGE_SDK/"
+        echo "sdk inputs:"
+        du -sh "$ROOT/inputs/sdk" "$ROOT/inputs/kernel"
+    - name: Collect sdk build diagnostics
       if: ${{ failure() }}
       shell: bash
       run: |
         set -euo pipefail
-        DIAG="$RUNNER_TEMP/ios27-kernel-export/diagnostics"
+        DIAG="$STAGE_SDK/diagnostics"
         mkdir -p "$DIAG"
         for extra in "$OUTPUT/kernel-pass1.log" "$OUTPUT/kernel-pass2.log" "$OUTPUT/kernel.native.json" \
             "$OUTPUT/references.log" "$OUTPUT/prepare.log" "$OUTPUT/os27-inputs.txt" "$OUTPUT/os27-identity.txt" \
-            "$OUTPUT/legacy-records-path-scan.txt" "$OUTPUT/wifi-build.log"; do
-          if [[ -f "$extra" ]]; then cp "$extra" "$DIAG/"; fi
+            "$OUTPUT/legacy-records-path-scan.txt" "$OUTPUT/wifi-build.log" "$ROOT/inputs-sdk-report.json"; do
+          [[ -f "$extra" ]] && cp "$extra" "$DIAG/" || true
         done
         if [[ -d "$OUTPUT/logs" ]]; then
           for log in "$OUTPUT"/logs/*.log; do
             [[ -f "$log" ]] || continue
             cp "$log" "$DIAG/"
-            echo "===== $log (last 140 lines) ====="
-            tail -n 140 "$log"
+            echo "===== $log (last 100 lines) ====="
+            tail -n 100 "$log"
           done
         fi
-        if [[ -d "$OUTPUT/prelink-work/records" ]]; then
-          cp -a "$OUTPUT/prelink-work/records" "$DIAG/prelink-records" || true
-        fi
-        if [[ -d "$OUTPUT/tree/build/xnu/fileset-reference" ]]; then
-          cp -a "$OUTPUT/tree/build/xnu/fileset-reference"/*.log "$DIAG/" 2>/dev/null || true
-        fi
-        if [[ -d "$OUTPUT/tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837" ]]; then
-          ls -la "$OUTPUT/tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837" | head -40 || true
-        fi
-        echo "===== kernel-pass1 tail ====="
-        tail -n 120 "$OUTPUT/kernel-pass1.log" 2>/dev/null || true
-        echo "===== kernel-pass2 tail ====="
-        tail -n 120 "$OUTPUT/kernel-pass2.log" 2>/dev/null || true
+        echo "===== kernel-pass1 tail ====="; tail -n 80 "$OUTPUT/kernel-pass1.log" 2>/dev/null || true
+        echo "===== kernel-pass2 tail ====="; tail -n 80 "$OUTPUT/kernel-pass2.log" 2>/dev/null || true
         for family in marble-boot marble-storage marble-gpu; do
           if [[ -f "$OUTPUT/$family/build-report.json" ]]; then
             mkdir -p "$DIAG/driver-reports/$family"
             cp "$OUTPUT/$family/build-report.json" "$DIAG/driver-reports/$family/"
           fi
         done
-        if [[ -d "$OUTPUT/os27" ]]; then
-          find "$OUTPUT/os27" -maxdepth 3 -name '*.log' -o -maxdepth 3 -name '*.a' 2>/dev/null | head -40 || true
-        fi
-    - name: Upload os27 kernel outputs
+    - name: Upload sdk inputs
+      if: ${{ always() }}
       uses: actions/upload-artifact@v4
       with:
-        name: ${{ env.KERNEL_ARTIFACT }}
-        path: ${{ runner.temp }}/ios27-kernel-export/
+        name: marble-os27-sdk-inputs-${{ github.run_id }}
+        path: ${{ runner.temp }}/sdk-export/
         if-no-files-found: warn
         retention-days: 7
+  inputs:
+    name: Build 24C101 system, firmware, Mesa and runtime inputs
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      DEVICE: ${{ github.workspace }}/work/UniXNU-marble
+    steps:
+    - name: Check out workflow tools
+      uses: actions/checkout@v4
+      with:
+        path: tools-repo
+        fetch-depth: 1
+        sparse-checkout: ci
+    - name: Expose workflow helper scripts
+      run: |
+        set -euo pipefail
+        rm -rf "$WS/ci"
+        ln -sfn "$WS/tools-repo/ci" "$WS/ci"
+        test -f "$WS/ci/make_inputs_sdk.py"
+        test -f "$WS/ci/make_inputs_sys.py"
+        test -f "$WS/ci/make_inputs_runtime.py"
+        test -f "$WS/ci/fetch_ath12k_sources.py"
+        ls -la "$WS/ci"
+    - name: Check out os27 consumer source
+      uses: actions/checkout@v4
+      with:
+        repository: ${{ inputs.source_repository }}
+        ref: ${{ inputs.source_ref }}
+        path: work/UniXNU-marble
+        fetch-depth: 1
+        token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
+    - name: Check out NativeMetal (pinned eb6225c)
+      uses: actions/checkout@v4
+      with:
+        repository: FoXLinne/NativeMetal
+        ref: eb6225cd497d5d55b32347a62bd60c5037ddf881
+        path: work/upstream/NativeMetal
+        fetch-depth: 1
+    - name: Check macOS SDK and AEA support
+      run: |
+        set -euo pipefail
+        test -x /usr/bin/aea || { echo 'macOS /usr/bin/aea is required.' >&2; exit 1; }
+        xcodebuild -version
+        xcrun --sdk macosx --show-sdk-path
+        xcrun --sdk iphoneos --show-sdk-path
+        sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+        echo "iPhoneOS SDK: $sdk_version"
+        [[ "$sdk_version" == "27.2" ]] || { echo "Xcode 27.2 iPhoneOS SDK required; found $sdk_version." >&2; exit 1; }
+        python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+    - name: Install universal build tools
+      run: |
+        set -euo pipefail
+        brew install llvm lld dtc mtools lzfse meson ninja bison flex cmake pkg-config zstd
+        if [[ ! -e /opt/homebrew/opt/llvm ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix llvm)" /opt/homebrew/opt/llvm; fi
+        if [[ ! -e /opt/homebrew/opt/lld ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix lld)" /opt/homebrew/opt/lld; fi
+        for formula in llvm lld bison flex zstd; do
+          prefix="$(brew --prefix "$formula")"
+          if [[ -d "$prefix/bin" ]]; then echo "$prefix/bin" >> "$GITHUB_PATH"; fi
+        done
+        echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+    - name: Resolve 24C101 IPSW URL
+      run: |
+        set -euo pipefail
+        python3 - "${{ inputs.ipsw_24c101_url }}" <<'PY' >> "$GITHUB_ENV"
+        import json, sys, urllib.request
+        given = sys.argv[1].strip()
+        if given:
+            url = given
+        else:
+            api = 'https://api.ipsw.me/v4/device/iPhone12,1?type=ipsw'
+            with urllib.request.urlopen(api, timeout=60) as response:
+                payload = json.load(response)
+            candidates = []
+            for item in payload.get('firmwares', []):
+                if item.get('buildid') == '24C101' or (item.get('version') == '27.3.1' and item.get('buildid') == '24C101'):
+                    candidates.append(item)
+            if not candidates:
+                candidates = [i for i in payload.get('firmwares', []) if i.get('version') == '27.3.1']
+            if not candidates:
+                raise SystemExit('24C101 IPSW not found in ipsw.me; pass ipsw_24c101_url')
+            url = candidates[0]['url']
+        print('IPSW_URL=' + url)
+        PY
+        echo "IPSW_URL=$IPSW_URL"
+        test -n "$IPSW_URL"
+    - name: Prepare Marble UEFI host tools
+      run: |
+        set -euo pipefail
+        mkdir -p "$WS/tools/marble-build/bin" "$WS/tools/marble-build/venv"
+        python3 -m venv "$WS/tools/marble-build/venv"
+        "$WS/tools/marble-build/venv/bin/python" -m pip install --disable-pip-version-check -q --upgrade pip
+        "$WS/tools/marble-build/venv/bin/python" -m pip install --disable-pip-version-check -q \
+          -r "$DEVICE/firmware/source/pip-requirements.txt"
+        LLVM="$(brew --prefix llvm)/bin"
+        LLD="$(brew --prefix lld)/bin"
+        for t in clang llvm-ar llvm-lib llvm-objcopy llvm-nm llvm-rc llvm-strip llvm-objdump lld-link ld.lld; do
+          if [[ -x "$LLVM/$t" ]]; then ln -sfn "$LLVM/$t" "$WS/tools/marble-build/bin/$t"
+          elif [[ -x "$LLD/$t" ]]; then ln -sfn "$LLD/$t" "$WS/tools/marble-build/bin/$t"
+          else echo "missing tool $t" >&2; exit 1; fi
+        done
+        cd "$DEVICE"
+        python3 scripts/prepare_firmware.py
+        test -d "$DEVICE/firmware/Mu-Silicium/Mu_Basecore/BaseTools"
+        make -C "$DEVICE/firmware/Mu-Silicium/Mu_Basecore/BaseTools/Source/C" -j4
+        test -x "$DEVICE/firmware/Mu-Silicium/Mu_Basecore/BaseTools/Source/C/bin/GenFw"
+        ls -l "$WS/tools/marble-build/bin" | head -15
+    - name: Fetch Ath12kWifi locked sources
+      run: |
+        set -euo pipefail
+        python3 "$WS/ci/fetch_ath12k_sources.py" "$DEVICE"
+    - name: Extract optional sensor registry source
+      run: |
+        set -euo pipefail
+        URL="${{ inputs.sensor_registry_url }}"
+        if [[ -z "$URL" ]]; then
+          echo "sensor_registry_url not provided; kernel build needs inputs/sdk/sensor-work/registry/vendor.bin" >&2
+          exit 0
+        fi
+        python3 - "$URL" "$RUNNER_TEMP/sensor-src" <<'PY' >> "$GITHUB_ENV"
+        import pathlib, shutil, sys, tarfile, urllib.request, zipfile
+        url, dest = sys.argv[1], pathlib.Path(sys.argv[2])
+        shutil.rmtree(dest, ignore_errors=True); dest.mkdir(parents=True)
+        archive = dest.with_suffix('.download')
+        with urllib.request.urlopen(url, timeout=600) as response, archive.open('wb') as out:
+            shutil.copyfileobj(response, out, 4 << 20)
+        extract = dest / 'x'; extract.mkdir()
+        if tarfile.is_tarfile(archive):
+            with tarfile.open(archive) as bundle:
+                for member in bundle.getmembers():
+                    target = (extract / member.name).resolve()
+                    if not str(target).startswith(str(extract.resolve())):
+                        raise SystemExit('unsafe tar member ' + member.name)
+                bundle.extractall(extract)
+        elif zipfile.is_zipfile(archive):
+            with zipfile.ZipFile(archive) as bundle:
+                for name in bundle.namelist():
+                    target = (extract / name).resolve()
+                    if not str(target).startswith(str(extract.resolve())):
+                        raise SystemExit('unsafe zip member ' + name)
+                bundle.extractall(extract)
+        else:
+            raise SystemExit('sensor registry archive must be tar or zip')
+        matches = sorted(p.parent for p in extract.rglob('_etc_sensors_config.lst'))
+        if len(matches) != 1:
+            raise SystemExit(f'expected one _etc_sensors_config.lst in archive, found {matches}')
+        print('SENSOR_SOURCE=' + str(matches[0]))
+        PY
+        cat "$SENSOR_SOURCE/_etc_sensors_config.lst" | head -3
+    - name: Materialise 24C101 system inputs and firmware
+      run: |
+        set -euo pipefail
+        args=(--device "$DEVICE" --root "$ROOT" --ipsw "$IPSW_URL" --cache "$ROOT/build/sys-inputs-cache"
+              --unique-chip-id "${{ inputs.unique_chip_id }}" --mounts-file "$ROOT/build/mounts.json")
+        if [[ -n "${SENSOR_SOURCE:-}" ]]; then
+          args+=(--sensor-source "$SENSOR_SOURCE")
+        fi
+        python3 "$WS/ci/make_inputs_sys.py" "${args[@]}"
+    - name: Build Marble UEFI applications and platform firmware
+      run: |
+        set -euo pipefail
+        cd "$DEVICE"
+        OUT="$ROOT/build/firmware-apps"
+        rm -rf "$OUT"
+        python3 scripts/build_firmware.py "$OUT" > "$ROOT/build/firmware-apps.log" 2>&1 || {
+          tail -n 200 "$ROOT/build/firmware-apps.log"; exit 1; }
+        APP_DIR="$OUT/Build/MarbleBoot/RELEASE_CLANGPDB/AARCH64"
+        for name in UniXNU.efi DarwinBoot.efi MarbleBootstrap.efi; do
+          test -f "$APP_DIR/$name" || { echo "missing $APP_DIR/$name" >&2; exit 1; }
+        done
+        mkdir -p "$ROOT/inputs/firmware/uefi"
+        cp "$APP_DIR/UniXNU.efi" "$APP_DIR/DarwinBoot.efi" "$APP_DIR/MarbleBootstrap.efi" \
+          "$ROOT/inputs/firmware/uefi/"
+        UEFI="$ROOT/firmware/tree"
+        EDK="$UEFI/Mu_Basecore"
+        TOOLS="$EDK/BaseTools"
+        STACK="$OUT/firmware-stack"
+        CONF="$RUNNER_TEMP/edk2-conf"
+        mkdir -p "$CONF"
+        for name in target tools_def build_rule; do cp "$TOOLS/Conf/$name.template" "$CONF/$name.txt"; done
+        export WORKSPACE="$UEFI" EDK_TOOLS_PATH="$TOOLS" CONF_PATH="$CONF"
+        export PYTHON_COMMAND="$WS/tools/marble-build/venv/bin/python"
+        export CLANG_BIN="$DEVICE/firmware/bin/"
+        export PACKAGES_PATH="$UEFI:$UEFI/Platforms/Xiaomi:$STACK/package:$STACK/drivers/DarwinBoot:$EDK:$UEFI/Common/Mu:$UEFI/Common/Mu_OEM_Sample:$UEFI/Silicon/Qualcomm:$UEFI/Silicon/Silicium:$UEFI/Silicium-ACPI:$UEFI/Silicium-ACPI/Platforms/Xiaomi:$UEFI/Silicium-ACPI/Silicon/Qualcomm"
+        export PATH="$WS/tools/marble-build/venv/bin:$TOOLS/BinWrappers/PosixLike:$TOOLS/Source/C/bin:$PATH"
+        cd "$UEFI"
+        build -p Platforms/Xiaomi/marblePkg/marble.dsc -a AARCH64 -b RELEASE -t CLANGPDB -n 8 \
+          -D FD_BASE=0xA7100000 -D FD_SIZE=0x300000 -D FD_BLOCKS=0x300 \
+          -D DEVICE_MODEL=marble -D MEMORY_PROTECTION=TRUE -D SHIP_MODE=FALSE \
+          -D BUILDID_STRING=marble -D ENABLE_SECUREBOOT=0 > "$ROOT/build/firmware-platform.log" 2>&1 || {
+          tail -n 200 "$ROOT/build/firmware-platform.log"; exit 1; }
+        FD="$UEFI/Build/marblePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd"
+        test -f "$FD"
+        size="$(wc -c < "$FD" | tr -d ' ')"
+        test "$size" = 3145728 || { echo "unexpected SILICIUM_UEFI.fd size $size" >&2; exit 1; }
+        echo "UEFI apps + platform FD ready ($size bytes)"
+        ls -la "$ROOT/inputs/firmware/uefi"
+    - name: Stage optional UI identity and voice packs
+      run: |
+        set -euo pipefail
+        UI="$WS/cache/device-identity/d37/DeviceTree.d37ap.raw.im4p"
+        UI_URL="${{ inputs.ui_identity_url }}"
+        if [[ -z "$UI_URL" && -n "${{ secrets.IOS27_UI_IDENTITY_URL }}" ]]; then UI_URL="${{ secrets.IOS27_UI_IDENTITY_URL }}"; fi
+        if [[ -n "$UI_URL" ]]; then
+          mkdir -p "$(dirname "$UI")"
+          curl --fail --location --retry 4 --retry-all-errors "$UI_URL" -o "$UI"
+        fi
+        if [[ -f "$UI" ]]; then
+          echo "6c219a2ec98063d0ffc2eebeb690ee261a7c2c5ce58408f697ffb245222723ac  $UI" | shasum -a 256 -c - || {
+            echo "UI identity device tree differs from pin; remove $UI or fix ui_identity_url" >&2; exit 1; }
+        fi
+        PACKS="$WS/cache/marble-voice-local"
+        PACK_URL="${{ inputs.voice_packs_url }}"
+        if [[ -z "$PACK_URL" && -n "${{ secrets.IOS27_VOICE_PACKS_URL }}" ]]; then PACK_URL="${{ secrets.IOS27_VOICE_PACKS_URL }}"; fi
+        if [[ -n "$PACK_URL" ]]; then
+          mkdir -p "$RUNNER_TEMP/voice-dl"
+          curl --fail --location --retry 4 --retry-all-errors "$PACK_URL" -o "$RUNNER_TEMP/voice-dl/voice.tar.gz"
+          tar -C "$PACKS" -xzf "$RUNNER_TEMP/voice-dl/voice.tar.gz" 2>/dev/null || {
+            mkdir -p "$PACKS"; tar -C "$PACKS" -xzf "$RUNNER_TEMP/voice-dl/voice.tar.gz"; }
+        fi
+        if [[ -f "$PACKS/packs/single.pack" ]]; then
+          echo "voice packs present: $(ls -l "$PACKS/packs" | wc -l) entries"
+        else
+          echo "::warning::voice packs missing at $PACKS/packs/single.pack (set voice_packs_url or IOS27_VOICE_PACKS_URL)"
+        fi
+    - name: Build Mesa iOS cross static libraries
+      run: |
+        set -euo pipefail
+        VENV="$WS/tools/marble-build/mesa-venv"
+        python3 -m venv "$VENV"
+        "$VENV/bin/pip" install --disable-pip-version-check -q --upgrade pip
+        "$VENV/bin/pip" install --disable-pip-version-check -q \
+          meson==1.12.1 Mako==1.4.3 MarkupSafe==3.0.4 packaging==26.3 PyYAML==6.0.3
+        export PATH="$VENV/bin:$PATH"
+        cd "$DEVICE"
+        if ! python3 scripts/build_marble_mesa.py > "$ROOT/build/mesa-cross.log" 2>&1; then
+          echo "default Mesa mirror failed; retrying with github.com/mesa3d/mesa.git" >&2
+          tail -n 40 "$ROOT/build/mesa-cross.log" || true
+          rm -rf "$ROOT/inputs/mesa-source" "$ROOT/inputs/mesa-build" "$ROOT/inputs/mesa-build.cross"
+          python3 scripts/build_marble_mesa.py --mirror https://github.com/mesa3d/mesa.git \
+            >> "$ROOT/build/mesa-cross.log" 2>&1 || { tail -n 120 "$ROOT/build/mesa-cross.log"; exit 1; }
+        fi
+        git -C "$ROOT/inputs/mesa-source" rev-parse HEAD
+        git -C "$ROOT/inputs/mesa-source" diff --full-index HEAD | cmp - "$DEVICE/patches/mesa/native-metal.patch"
+        test -f "$ROOT/inputs/mesa-build.cross"
+        echo "mesa cross libraries ready"
+    - name: Build host Mesa and nm_air_precompile
+      run: |
+        set -euo pipefail
+        export PATH="$WS/tools/marble-build/mesa-venv/bin:$PATH"
+        MS="$ROOT/inputs/mesa-source"
+        HM="$WS/tools/marble-build/mesa-host"
+        rm -rf "$HM"; mkdir -p "$HM"
+        meson setup "$HM/build" "$MS" --buildtype=release \
+          -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dplatforms=macos \
+          -Dglx=disabled -Degl=disabled -Dgbm=disabled -Dopengl=false -Dgles1=disabled -Dgles2=disabled \
+          -Dllvm=disabled -Dshared-glapi=disabled -Dxmlconfig=disabled -Dshader-cache=disabled -Dtools= \
+          -Dbuild-tests=false -Dvideo-codecs= -Dvulkan-layers= -Dlibunwind=disabled -Dlmsensors=disabled \
+          -Dvalgrind=disabled -Dexpat=disabled -Dzstd=disabled -Db_ndebug=true \
+          > "$ROOT/build/mesa-host-setup.log" 2>&1 || { tail -n 80 "$ROOT/build/mesa-host-setup.log"; exit 1; }
+        MB="$HM/build"
+        MESA_LIBS=(src/freedreno/ir3/libfreedreno_ir3.a src/freedreno/isa/libir3encode.a
+          src/freedreno/isa/libir3decode.a src/freedreno/common/libfreedreno_common.a
+          src/compiler/nir/libnir.a src/compiler/isaspec/libisaspec.a src/compiler/libcompiler.a
+          src/util/libmesa_util.a src/c11/impl/libmesa_util_c11.a src/util/libmesa_util_simd.a
+          src/util/blake3/libblake3.a)
+        ninja -C "$MB" -j8 "${MESA_LIBS[@]}" > "$ROOT/build/mesa-host-build.log" 2>&1 || {
+          tail -n 80 "$ROOT/build/mesa-host-build.log"; exit 1; }
+        NM="$WS/work/upstream/NativeMetal"
+        AIR="$NM/cpp/air-to-nir"
+        OUT="$ROOT/inputs/nm_air_precompile"
+        ZSTD="$(brew --prefix zstd)"
+        clang++ -std=c++20 -O2 -DNDEBUG -Wall -Wextra -Werror \
+          -DHAVE_FUNC_ATTRIBUTE_PACKED=1 -DNM_AIR_HAS_MESA=1 \
+          -DUTIL_ARCH_LITTLE_ENDIAN=1 -DUTIL_ARCH_BIG_ENDIAN=0 \
+          -DHAVE_PTHREAD=1 -DHAVE_TIMESPEC_GET=1 -DHAVE_STRUCT_TIMESPEC=1 \
+          -I "$AIR/include" -I "$AIR/src" \
+          -isystem "$MS/include" -isystem "$MS/src" -isystem "$MS/src/compiler" \
+          -isystem "$MS/src/compiler/nir" -isystem "$MS/src/freedreno" \
+          -isystem "$MS/src/freedreno/common" -isystem "$MS/src/freedreno/ir3" \
+          -isystem "$MB/src" -isystem "$MB/src/compiler" -isystem "$MB/src/compiler/nir" \
+          -isystem "$MB/src/freedreno/ir3" -isystem "$MB/src/freedreno/isa" \
+          "$AIR/src/mtlb_parser.cpp" "$AIR/src/bitcode_reader.cpp" "$AIR/src/air_metadata.cpp" \
+          "$AIR/src/air_to_nir.cpp" "$AIR/src/ir3_pipeline.cpp" "$AIR/src/air_to_nir_cabi.cpp" \
+          "$AIR/src/air_cache.cpp" "$AIR/tools/nm_air_precompile.cpp" \
+          "$MB/src/freedreno/ir3/libfreedreno_ir3.a" "$MB/src/freedreno/isa/libir3encode.a" \
+          "$MB/src/freedreno/isa/libir3decode.a" "$MB/src/freedreno/common/libfreedreno_common.a" \
+          "$MB/src/compiler/nir/libnir.a" "$MB/src/compiler/isaspec/libisaspec.a" \
+          "$MB/src/compiler/libcompiler.a" "$MB/src/util/libmesa_util.a" \
+          "$MB/src/c11/impl/libmesa_util_c11.a" "$MB/src/util/libmesa_util_simd.a" \
+          "$MB/src/util/blake3/libblake3.a" \
+          -L "$ZSTD/lib" -lzstd -lpthread -lm -lz \
+          -o "$OUT" > "$ROOT/build/nm_air_compile.log" 2>&1 || {
+          tail -n 80 "$ROOT/build/nm_air_compile.log"; exit 1; }
+        chmod +x "$OUT"
+        file "$OUT"
+        shasum -a 256 "$OUT"
+        OUTDIR="$RUNNER_TEMP/air-smoke"
+        rm -rf "$OUTDIR"; mkdir -p "$OUTDIR"
+        NATIVE_METAL_SINGLE_SAMPLE=1 "$OUT" \
+          "$ROOT/inputs/system/os/System/Library/Frameworks/QuartzCore.framework/default.metallib" \
+          --cache-dir "$OUTDIR" --chip a725 --fs-desc-set-1 --with-binning > "$ROOT/build/nm_air_smoke.log" 2>&1 || {
+          tail -n 60 "$ROOT/build/nm_air_smoke.log"; exit 1; }
+        python3 - "$ROOT/build/nm_air_smoke.log" <<'PY'
+        import json, sys
+        lines = [l for l in open(sys.argv[1]).read().splitlines() if l.startswith('{')]
+        if not lines:
+            raise SystemExit('nm_air_precompile produced no JSON line')
+        stats = json.loads(lines[-1])
+        print('smoke stats:', stats)
+        assert stats.get('cache_stores'), 'QuartzCore metallib produced no cached shaders'
+        PY
+    - name: Bootstrap inputs/runtime base addon
+      run: |
+        set -euo pipefail
+        python3 "$WS/ci/make_inputs_runtime.py" --device "$DEVICE" --os-root "$ROOT/inputs/system/os" \
+          --output "$ROOT/inputs/runtime" --work "$ROOT/build/runtime-bootstrap"
+        test -s "$ROOT/inputs/runtime/runtime.gpuaddon"
+        test -s "$ROOT/inputs/runtime/owner.trustcache"
+        test -s "$ROOT/inputs/runtime/report.json"
+        shasum -a 256 "$ROOT/inputs/runtime"/*
+    - name: Stage universal inputs
+      run: |
+        set -euo pipefail
+        STAGE="$RUNNER_TEMP/universal-inputs-export"
+        rm -rf "$STAGE"; mkdir -p "$STAGE/inputs/system/ipsw" "$STAGE/cache"
+        cp -R "$ROOT/inputs/firmware" "$STAGE/inputs/firmware"
+        cp "$ROOT/inputs/board.json" "$ROOT/inputs/identity.adt" "$STAGE/inputs/"
+        cp "$ROOT/inputs/system/libraries.json" "$STAGE/inputs/system/"
+        for f in "$ROOT"/inputs/system/ipsw/*.trustcache "$ROOT"/inputs/system/ipsw/DeviceTree.*; do
+          [[ -f "$f" ]] && cp "$f" "$STAGE/inputs/system/ipsw/"
+        done
+        cp -R "$ROOT/inputs/runtime" "$STAGE/inputs/runtime"
+        cp -R "$ROOT/inputs/mesa-source" "$ROOT/inputs/mesa-build" "$STAGE/inputs/"
+        cp "$ROOT/inputs/mesa-build.cross" "$ROOT/inputs/nm_air_precompile" "$STAGE/inputs/"
+        if [[ -f "$ROOT/inputs/sdk/sensor-work/registry/vendor.bin" ]]; then
+          mkdir -p "$STAGE/inputs/sdk/sensor-work/registry"
+          cp "$ROOT/inputs/sdk/sensor-work/registry/"* "$STAGE/inputs/sdk/sensor-work/registry/"
+        fi
+        [[ -f "$ROOT/inputs-sys-report.json" ]] && cp "$ROOT/inputs-sys-report.json" "$STAGE/"
+        for rel in device-identity/d37/DeviceTree.d37ap.raw.im4p marble-voice-local/packs/single.pack; do
+          src="$WS/cache/$rel"
+          if [[ -f "$src" ]]; then mkdir -p "$STAGE/cache/$(dirname "$rel")"; cp "$src" "$STAGE/cache/$rel"; fi
+        done
+        du -sh "$STAGE"
+    - name: Detach mounted system volumes
       if: ${{ always() }}
+      run: |
+        set -euo pipefail
+        MOUNTS="$ROOT/build/mounts.json"
+        if [[ -f "$MOUNTS" ]]; then
+          python3 - "$MOUNTS" <<'PY'
+        import json, subprocess, sys
+        for key, mount in json.load(open(sys.argv[1])).items():
+            print('detach', key, mount, flush=True)
+            subprocess.run(['/usr/bin/hdiutil', 'detach', mount, '-quiet'], check=False)
+        PY
+        fi
+    - name: Collect inputs diagnostics
+      if: ${{ failure() }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        DIAG="$RUNNER_TEMP/universal-inputs-export/diagnostics"
+        mkdir -p "$DIAG"
+        [[ -f "$ROOT/inputs-sys-report.json" ]] && cp "$ROOT/inputs-sys-report.json" "$DIAG/"
+        [[ -f "$ROOT/build/mounts.json" ]] && cp "$ROOT/build/mounts.json" "$DIAG/"
+        for log in "$ROOT"/build/*.log; do
+          [[ -f "$log" ]] || continue
+          cp "$log" "$DIAG/"
+          echo "===== $log (last 60 lines) ====="
+          tail -n 60 "$log"
+        done
+        if [[ -d "$ROOT/build/runtime-bootstrap" ]]; then
+          find "$ROOT/build/runtime-bootstrap" -maxdepth 3 -type f 2>/dev/null | head -40 || true
+        fi
+    - name: Upload universal inputs
+      if: ${{ always() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: marble-os27-universal-inputs-${{ github.run_id }}
+        path: ${{ runner.temp }}/universal-inputs-export/
+        if-no-files-found: warn
+        retention-days: 7
+  build:
+    name: Assemble inputs and build development image
+    needs:
+    - sdk
+    - inputs
+    runs-on: xcode-27
+    timeout-minutes: 360
+    env:
+      DEVICE: ${{ github.workspace }}/work/UniXNU-marble
+    steps:
+    - name: Check out workflow tools
+      uses: actions/checkout@v4
+      with:
+        path: tools-repo
+        fetch-depth: 1
+        sparse-checkout: ci
+    - name: Expose workflow helper scripts
+      run: |
+        set -euo pipefail
+        rm -rf "$WS/ci"
+        ln -sfn "$WS/tools-repo/ci" "$WS/ci"
+        test -f "$WS/ci/make_inputs_sdk.py"
+        test -f "$WS/ci/make_inputs_sys.py"
+        test -f "$WS/ci/make_inputs_runtime.py"
+        test -f "$WS/ci/fetch_ath12k_sources.py"
+        ls -la "$WS/ci"
+    - name: Check out os27 consumer source
+      uses: actions/checkout@v4
+      with:
+        repository: ${{ inputs.source_repository }}
+        ref: ${{ inputs.source_ref }}
+        path: work/UniXNU-marble
+        fetch-depth: 1
+        token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
+    - name: Check out NativeMetal (pinned eb6225c)
+      uses: actions/checkout@v4
+      with:
+        repository: FoXLinne/NativeMetal
+        ref: eb6225cd497d5d55b32347a62bd60c5037ddf881
+        path: work/upstream/NativeMetal
+        fetch-depth: 1
+    - name: Check out QcomBaseband (pinned dd0199c)
+      uses: actions/checkout@v4
+      with:
+        repository: UniXNU/QcomBaseband
+        ref: dd0199cf3300764ed52b23f4a47761f91fab21a2
+        path: work/upstream/QcomBaseband-marble
+        fetch-depth: 1
+    - name: Check out unixnu-xigua (pinned cba129f)
+      uses: actions/checkout@v4
+      with:
+        repository: breezeczz/unixnu-xigua
+        ref: cba129f3219ab6786309a7ac3ab7e198966a869e
+        path: work/upstream/unixnu-xigua
+        fetch-depth: 1
+    - name: Check macOS SDK and AEA support
+      run: |
+        set -euo pipefail
+        test -x /usr/bin/aea || { echo 'macOS /usr/bin/aea is required.' >&2; exit 1; }
+        xcodebuild -version
+        xcrun --sdk macosx --show-sdk-path
+        xcrun --sdk iphoneos --show-sdk-path
+        sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
+        echo "iPhoneOS SDK: $sdk_version"
+        [[ "$sdk_version" == "27.2" ]] || { echo "Xcode 27.2 iPhoneOS SDK required; found $sdk_version." >&2; exit 1; }
+        python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
+    - name: Install universal build tools
+      run: |
+        set -euo pipefail
+        brew install llvm lld dtc mtools lzfse meson ninja bison flex cmake pkg-config zstd
+        if [[ ! -e /opt/homebrew/opt/llvm ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix llvm)" /opt/homebrew/opt/llvm; fi
+        if [[ ! -e /opt/homebrew/opt/lld ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix lld)" /opt/homebrew/opt/lld; fi
+        for formula in llvm lld bison flex zstd; do
+          prefix="$(brew --prefix "$formula")"
+          if [[ -d "$prefix/bin" ]]; then echo "$prefix/bin" >> "$GITHUB_PATH"; fi
+        done
+        echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+    - name: Install pinned Rust toolchain
+      run: |
+        set -euo pipefail
+        if [[ ! -x "$HOME/.cargo/bin/rustup" ]]; then
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
+          sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --default-toolchain none
+        fi
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        rustup toolchain install 1.98.0 --profile minimal --component rust-src
+        rustup target add aarch64-apple-ios --toolchain 1.98.0
+        rustc +1.98.0 --print sysroot
+    - name: Download sdk inputs
+      uses: actions/download-artifact@v4
+      with:
+        name: marble-os27-sdk-inputs-${{ github.run_id }}
+        path: ${{ runner.temp }}/sdk-dl
+    - name: Download universal inputs
+      uses: actions/download-artifact@v4
+      with:
+        name: marble-os27-universal-inputs-${{ github.run_id }}
+        path: ${{ runner.temp }}/inputs-dl
+    - name: Restore sdk and universal inputs
+      run: |
+        set -euo pipefail
+        mkdir -p "$ROOT/inputs" "$WS/cache"
+        if [[ -d "$RUNNER_TEMP/sdk-dl/sdk" ]]; then
+          tar -C "$RUNNER_TEMP/sdk-dl" -cf - sdk kernel | tar -C "$ROOT/inputs" -xf -
+        fi
+        if [[ -d "$RUNNER_TEMP/inputs-dl/inputs" ]]; then
+          tar -C "$RUNNER_TEMP/inputs-dl/inputs" -cf - . | tar -C "$ROOT/inputs" -xf -
+        fi
+        if [[ -d "$RUNNER_TEMP/inputs-dl/cache" ]]; then
+          tar -C "$RUNNER_TEMP/inputs-dl/cache" -cf - . | tar -C "$WS/cache" -xf -
+        fi
+        chmod +x "$ROOT/inputs/nm_air_precompile"
+        ls -la "$ROOT/inputs"
+    - name: Resolve 24C101 IPSW URL
+      run: |
+        set -euo pipefail
+        python3 - "${{ inputs.ipsw_24c101_url }}" <<'PY' >> "$GITHUB_ENV"
+        import json, sys, urllib.request
+        given = sys.argv[1].strip()
+        if given:
+            url = given
+        else:
+            api = 'https://api.ipsw.me/v4/device/iPhone12,1?type=ipsw'
+            with urllib.request.urlopen(api, timeout=60) as response:
+                payload = json.load(response)
+            candidates = []
+            for item in payload.get('firmwares', []):
+                if item.get('buildid') == '24C101' or (item.get('version') == '27.3.1' and item.get('buildid') == '24C101'):
+                    candidates.append(item)
+            if not candidates:
+                candidates = [i for i in payload.get('firmwares', []) if i.get('version') == '27.3.1']
+            if not candidates:
+                raise SystemExit('24C101 IPSW not found in ipsw.me; pass ipsw_24c101_url')
+            url = candidates[0]['url']
+        print('IPSW_URL=' + url)
+        PY
+        echo "IPSW_URL=$IPSW_URL"
+        test -n "$IPSW_URL"
+    - name: Extract 24C101 DMGs, mount volumes and verify build inputs
+      run: |
+        set -euo pipefail
+        python3 "$WS/ci/make_inputs_sys.py" --device "$DEVICE" --root "$ROOT" --ipsw "$IPSW_URL" \
+          --cache "$ROOT/build/sys-inputs-cache" --unique-chip-id "${{ inputs.unique_chip_id }}" \
+          --mounts-file "$ROOT/build/mounts.json"
+        python3 - "$WS/cache/device-identity/d37/DeviceTree.d37ap.raw.im4p" \
+          "$WS/cache/marble-voice-local/packs/single.pack" <<'PY'
+        import hashlib, pathlib, sys
+        pins = {sys.argv[1]: '6c219a2ec98063d0ffc2eebeb690ee261a7c2c5ce58408f697ffb245222723ac',
+                sys.argv[2]: '62a7133ce54113b04184036b78740fbd372905839ea2bebdec3e8df69693732b'}
+        for path, expected in pins.items():
+            p = pathlib.Path(path)
+            if not p.is_file():
+                raise SystemExit('missing optional device cache input: ' + path)
+            digest = hashlib.sha256(p.read_bytes()).hexdigest()
+            if digest != expected:
+                raise SystemExit(f'{path}: sha256 {digest} differs from pin {expected}')
+            print('verified', path)
+        PY
+    - name: Prepare build workspace and verify inputs
+      run: |
+        set -euo pipefail
+        python3 -m venv "$WS/tools/marble-build/venv"
+        python3 - <<'PY'
+        import hashlib, pathlib, sys
+        root = pathlib.Path(__import__('os').environ['ROOT'])
+        ws = pathlib.Path(__import__('os').environ['WS'])
+        required = [
+            root/'inputs/sdk/tree/scripts/build-boot-runtime.py',
+            root/'inputs/sdk/xnu/bsd/kern/ubc_subr.c',
+            root/'inputs/sdk/sensor-work/registry/vendor.bin',
+            root/'inputs/sdk/marble-boot/obj/MarbleCpu.command.json',
+            root/'inputs/sdk/marble-boot/obj/MarbleExecutableDirectory27.command.json',
+            root/'inputs/sdk/marble-storage/generated/IOBlockStorageDevice.cpp',
+            root/'inputs/kernel/core.a',
+            root/'inputs/kernel/libMarbleBoot.a',
+            root/'inputs/kernel/libMarbleStorage.a',
+            root/'inputs/kernel/libMarbleGpu.a',
+            root/'inputs/kernel/libArmCpu.a',
+            root/'inputs/kernel/libArmDTPlatform.a',
+            root/'inputs/runtime/runtime.gpuaddon',
+            root/'inputs/runtime/owner.trustcache',
+            root/'inputs/runtime/report.json',
+            root/'inputs/mesa-build.cross',
+            root/'inputs/nm_air_precompile',
+            root/'inputs/board.json',
+            root/'inputs/identity.adt',
+            ws/'cache/marble-voice-local/packs/single.pack',
+            ws/'cache/device-identity/d37/DeviceTree.d37ap.raw.im4p',
+        ]
+        missing = [str(p) for p in required if not p.is_file()]
+        if missing:
+            raise SystemExit('missing build inputs:\n  ' + '\n  '.join(missing))
+        ui = ws/'cache/device-identity/d37/DeviceTree.d37ap.raw.im4p'
+        if hashlib.sha256(ui.read_bytes()).hexdigest() != '6c219a2ec98063d0ffc2eebeb690ee261a7c2c5ce58408f697ffb245222723ac':
+            raise SystemExit('UI identity device tree sha256 mismatch')
+        print('all required inputs present')
+        PY
+    - name: Build kernel, runtime and development image
+      run: |
+        set -euo pipefail
+        cd "$DEVICE"
+        export MARBLE_OUTPUT="$ROOT"
+        export PATH="$HOME/.cargo/bin:$PATH"
+        python3 scripts/build_device.py > "$ROOT/build/build.log" 2>&1 || {
+          tail -n 250 "$ROOT/build/build.log"
+          exit 1
+        }
+        tail -n 30 "$ROOT/build/build.log"
+        ls -la "$ROOT/development"
+        python3 - "$ROOT/development/image.json" <<'PY'
+        import json, sys
+        report = json.load(open(sys.argv[1]))
+        for key in ('target', 'image', 'image_sha256', 'delivery', 'data_uuid', 'data_logical_bytes',
+                    'system_build', 'kernel_sha256', 'addon_sha256', 'dsp_sha256'):
+            print(key, '=', report.get(key))
+        PY
+    - name: Detach mounted system volumes
+      if: ${{ always() }}
+      run: |
+        set -euo pipefail
+        MOUNTS="$ROOT/build/mounts.json"
+        if [[ -f "$MOUNTS" ]]; then
+          python3 - "$MOUNTS" <<'PY'
+        import json, subprocess, sys
+        for key, mount in json.load(open(sys.argv[1])).items():
+            print('detach', key, mount, flush=True)
+            subprocess.run(['/usr/bin/hdiutil', 'detach', mount, '-quiet'], check=False)
+        PY
+        fi
+    - name: Stage development image
+      run: |
+        set -euo pipefail
+        STAGE="$RUNNER_TEMP/universal-image-export"
+        rm -rf "$STAGE"; mkdir -p "$STAGE/development" "$STAGE/build"
+        cp "$ROOT/development/marble.img" "$ROOT/development/kernel.macho" "$ROOT/development/image.json" \
+          "$STAGE/development/"
+        [[ -f "$ROOT/build/kernel/kernel.fileset.json" ]] && cp "$ROOT/build/kernel/kernel.fileset.json" "$STAGE/build/"
+        [[ -f "$ROOT/build/runtime/report.json" ]] && cp "$ROOT/build/runtime/report.json" "$STAGE/build/runtime-report.json"
+        [[ -f "$ROOT/build/runtime/air-cache-system.json" ]] && cp "$ROOT/build/runtime/air-cache-system.json" "$STAGE/build/"
+        shasum -a 256 "$STAGE/development/"* > "$STAGE/SHA256SUMS"
+        cat "$STAGE/SHA256SUMS"
+    - name: Collect build diagnostics
+      if: ${{ failure() }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        DIAG="$RUNNER_TEMP/universal-image-export/diagnostics"
+        mkdir -p "$DIAG"
+        if [[ -f "$ROOT/build/build.log" ]]; then
+          cp "$ROOT/build/build.log" "$DIAG/"
+          echo "===== build.log (last 120 lines) ====="
+          tail -n 120 "$ROOT/build/build.log"
+        fi
+        if [[ -d "$ROOT/build/kernel" ]]; then
+          find "$ROOT/build/kernel" -maxdepth 3 -type f \( -name '*.log' -o -name 'build-report.json' \) -print0 \
+            | while IFS= read -r -d '' log; do cp "$log" "$DIAG/$(echo "$log" | tr '/' '_')"; done
+          ls "$ROOT/build/kernel"/*.log 2>/dev/null | head -40 || true
+          for log in "$ROOT"/build/kernel/*.log; do
+            [[ -f "$log" ]] || continue
+            echo "===== $log ====="; tail -n 40 "$log" || true
+          done
+        fi
+        [[ -f "$ROOT/build/runtime/report.json" ]] && cp "$ROOT/build/runtime/report.json" "$DIAG/" || true
+        [[ -f "$ROOT/build/runtime/air-cache-system.json" ]] && cp "$ROOT/build/runtime/air-cache-system.json" "$DIAG/" || true
+        [[ -f "$ROOT/build/firmware-platform.log" ]] && cp "$ROOT/build/firmware-platform.log" "$DIAG/" || true
+        [[ -f "$ROOT/inputs-sdk-report.json" ]] && cp "$ROOT/inputs-sdk-report.json" "$DIAG/" || true
+        [[ -f "$ROOT/inputs-sys-report.json" ]] && cp "$ROOT/inputs-sys-report.json" "$DIAG/" || true
+    - name: Upload development image
+      if: ${{ always() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: marble-os27-image-${{ github.run_id }}
+        path: ${{ runner.temp }}/universal-image-export/
+        if-no-files-found: warn
+        retention-days: 7
