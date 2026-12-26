@@ -1,17 +1,23 @@
 name: Build marble iOS 27 universal (inputs + development image)
+run-name: marble iOS 27 / ${{ inputs.board_only && 'board only' || '24C101 development image' }}
 on:
   workflow_dispatch:
     inputs:
+      board_only:
+        description: Only build board inputs on Linux. No system ZIP or macOS runner required.
+        required: false
+        type: boolean
+        default: false
       source_repository:
         description: UniXNU_marble repository
         required: false
         type: string
         default: FoXLinne/UniXNU_marble
       source_ref:
-        description: consumer os27 commit (438d4590 new build_device.py system)
+        description: consumer os27 commit (5b99cfbc marble display/GOP fixes)
         required: false
         type: string
-        default: 438d4590fabb76789476637a6bb3ebe29b6db168
+        default: 5b99cfbcffbba6cbeca9bb92260fb9604ed3eb53
       os27_legacy_ref:
         description: last legacy-layout os27 commit used for producer board/core/GPU build
         required: false
@@ -23,7 +29,7 @@ on:
         type: string
         default: afd843a187786ac0e55e765a2c6c1331c2dbead6
       ipsw_24c101_url:
-        description: iPhone12,1 27.3.1 24C101 restore IPSW URL (empty = query ipsw.me)
+        description: HTTPS ZIP containing both raw 24C101 DMGs (default secret IOS27_SYSTEM_ZIP_URL)
         required: false
         type: string
         default: ''
@@ -33,20 +39,30 @@ on:
         type: string
         default: 1a2b3c4d5e6f7788
       sensor_registry_url:
-        description: tar/zip with stock marble vendor sensor configs (_etc_sensors_config.lst + files)
+        description: 'Optional sensor source tar/zip (default: pinned stock configs)'
         required: false
         type: string
         default: ''
       ui_identity_url:
-        description: DeviceTree.d37ap.raw.im4p (sha 6c219a2e...) for the UI identity
+        description: 'Optional D37 device tree URL (default: fetch and verify from Apple)'
         required: false
         type: string
         default: ''
       voice_packs_url:
-        description: tar.gz with packs/single.pack (+ dual/rve) voice calibration packs
+        description: 'Optional tar.gz containing packs/{single,dual,rve}.pack (default: build from pinned sources)'
         required: false
         type: string
         default: ''
+      data_logical_gib:
+        description: marble Data logical size; 64 matches the existing phone, 240 matches upstream default
+        required: false
+        type: string
+        default: '64'
+      runner_label:
+        description: macOS runner label (xcode-27 image provides iPhoneOS 27.2 SDK)
+        required: false
+        type: string
+        default: xcode-27
 permissions:
   contents: read
   actions: read
@@ -54,6 +70,8 @@ concurrency:
   group: marble-ios27-universal
   cancel-in-progress: false
 env:
+  DATA_GIB: ${{ inputs.data_logical_gib }}
+  CHIP_ID: ${{ inputs.unique_chip_id }}
   WS: ${{ github.workspace }}
   ROOT: ${{ github.workspace }}/outputs/UniXNU_marble
   MARBLE_OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble
@@ -61,31 +79,498 @@ env:
   HOMEBREW_NO_AUTO_UPDATE: '1'
   HOMEBREW_NO_INSTALL_CLEANUP: '1'
 jobs:
+  preflight:
+    name: Verify 24C101 ZIP and prepare marble board inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      DEVICE: ${{ github.workspace }}/work/UniXNU
+    steps:
+    - name: Check out marble profiles and board tools
+      uses: actions/checkout@v4
+      with:
+        repository: ${{ inputs.source_repository }}
+        ref: ${{ inputs.source_ref }}
+        path: work/UniXNU
+        fetch-depth: 1
+        token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
+        persist-credentials: false
+    - name: Materialise check_system_zip.py
+      run: |
+        set -euo pipefail
+        python3 - "$WS/ci" <<'PY'
+        import base64, pathlib, sys, zlib
+        dest = pathlib.Path(sys.argv[1])
+        dest.mkdir(parents=True, exist_ok=True)
+        files = {
+            'check_system_zip.py': (
+        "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"
+        ),
+        }
+        for name, encoded in files.items():
+            dest.joinpath(name).write_bytes(zlib.decompress(base64.b64decode(encoded)))
+        print('bundled helpers:', sorted(path.name for path in dest.iterdir()))
+        PY
+        chmod +x "$WS/ci/"*.py
+        python3 -m py_compile "$WS/ci/"*.py
+    - name: Materialise fetch_marble_sensors.py
+      run: |
+        set -euo pipefail
+        python3 - "$WS/ci" <<'PY'
+        import base64, pathlib, sys, zlib
+        dest = pathlib.Path(sys.argv[1])
+        dest.mkdir(parents=True, exist_ok=True)
+        files = {
+            'fetch_marble_sensors.py': (
+        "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"
+        "sUTqen7c7LFeZv8FSD/MfQ=="
+        ),
+        }
+        for name, encoded in files.items():
+            dest.joinpath(name).write_bytes(zlib.decompress(base64.b64decode(encoded)))
+        print('bundled helpers:', sorted(path.name for path in dest.iterdir()))
+        PY
+        chmod +x "$WS/ci/"*.py
+        python3 -m py_compile "$WS/ci/"*.py
+    - name: Materialise make_voice_packs.py
+      run: |
+        set -euo pipefail
+        python3 - "$WS/ci" <<'PY'
+        import base64, pathlib, sys, zlib
+        dest = pathlib.Path(sys.argv[1])
+        dest.mkdir(parents=True, exist_ok=True)
+        files = {
+            'make_voice_packs.py': (
+        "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"
+        ),
+        }
+        for name, encoded in files.items():
+            dest.joinpath(name).write_bytes(zlib.decompress(base64.b64decode(encoded)))
+        print('bundled helpers:', sorted(path.name for path in dest.iterdir()))
+        PY
+        chmod +x "$WS/ci/"*.py
+        python3 -m py_compile "$WS/ci/"*.py
+    - name: Materialise make_inputs_sys.py
+      run: |
+        set -euo pipefail
+        python3 - "$WS/ci" <<'PY'
+        import base64, pathlib, sys, zlib
+        dest = pathlib.Path(sys.argv[1])
+        dest.mkdir(parents=True, exist_ok=True)
+        files = {
+            'make_inputs_sys.py': (
+        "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"
+        ),
+        }
+        for name, encoded in files.items():
+            dest.joinpath(name).write_bytes(zlib.decompress(base64.b64decode(encoded)))
+        print('bundled helpers:', sorted(path.name for path in dest.iterdir()))
+        PY
+        chmod +x "$WS/ci/"*.py
+        python3 -m py_compile "$WS/ci/"*.py
+    - name: Verify parameters and 24C101 ZIP directory
+      env:
+        IPSW_URL: ${{ inputs.ipsw_24c101_url || secrets.IOS27_SYSTEM_ZIP_URL }}
+        BOARD_ONLY: ${{ inputs.board_only }}
+      run: |
+        set -euo pipefail
+        [[ "$DATA_GIB" == 64 || "$DATA_GIB" == 240 ]] || { echo 'data_logical_gib must be 64 or 240' >&2; exit 1; }
+        [[ "$CHIP_ID" =~ ^(0[xX])?[0-9a-fA-F]{1,16}$ && "$CHIP_ID" =~ [1-9a-fA-F] ]] || {
+          echo 'unique_chip_id must be a nonzero 64-bit hex value' >&2; exit 1; }
+        if [[ "$BOARD_ONLY" == true ]]; then
+          echo 'Board-only run. The system ZIP and macOS build are skipped.' >> "$GITHUB_STEP_SUMMARY"
+        else
+          python3 "$WS/ci/check_system_zip.py" "$DEVICE/profiles/system.json"
+        fi
+    - name: Prepare sensor registry
+      env:
+        SENSOR_URL: ${{ inputs.sensor_registry_url }}
+      run: |
+        set -euo pipefail
+        source_dir="$RUNNER_TEMP/sensor-src"
+        registry="$RUNNER_TEMP/board/inputs/sdk/sensor-work/registry/vendor.bin"
+        if [[ -z "$SENSOR_URL" ]]; then
+          python3 "$WS/ci/fetch_marble_sensors.py" --output "$source_dir"
+        else
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-filesize 16777216 \
+            "$SENSOR_URL" -o "$RUNNER_TEMP/sensors.archive"
+          python3 - "$RUNNER_TEMP/sensors.archive" "$source_dir" <<'PY'
+        from pathlib import Path, PurePosixPath
+        import sys, tarfile, zipfile
+        archive, dest = map(Path, sys.argv[1:])
+        dest.mkdir(parents=True, exist_ok=True)
+        def copy_files(entries, read):
+            files = [(PurePosixPath(name), size, item) for name, size, item in entries]
+            roots = [p.parent for p, _, _ in files if p.name == '_etc_sensors_config.lst']
+            if len(roots) != 1:
+                raise SystemExit('Expected one _etc_sensors_config.lst in sensor archive')
+            count = 0
+            for path, size, item in files:
+                if path.parent != roots[0] or (path.name not in ('_etc_sensors_config.lst', 'sns_reg_config')
+                                               and path.suffix != '.json'):
+                    continue
+                count += 1
+                if size < 1 or size > 65536 or count > 64:
+                    raise SystemExit('Unexpected sensor archive entry size or count')
+                with (dest / path.name).open('xb') as out:
+                    out.write(read(item))
+        if zipfile.is_zipfile(archive):
+            with zipfile.ZipFile(archive) as bundle:
+                copy_files(((m.filename, m.file_size, m) for m in bundle.infolist() if not m.is_dir()), bundle.read)
+        else:
+            with tarfile.open(archive) as bundle:
+                copy_files(((m.name, m.size, m) for m in bundle if m.isfile()), lambda m: bundle.extractfile(m).read())
+        PY
+        fi
+        python3 "$DEVICE/scripts/prepare_marble_sensor_registry.py" "$source_dir" "$registry"
+        if [[ -z "$SENSOR_URL" ]]; then
+          echo "3215bde97f35160ec03e262447a924461eb81fbb369cf0f953f7cd1953d43a1b  $registry" | sha256sum -c -
+        fi
+    - name: Prepare D37 UI identity
+      env:
+        UI_URL: ${{ inputs.ui_identity_url || secrets.IOS27_UI_IDENTITY_URL }}
+      run: |
+        set -euo pipefail
+        ui="$RUNNER_TEMP/board/cache/device-identity/d37/DeviceTree.d37ap.raw.im4p"
+        if [[ -n "$UI_URL" ]]; then
+          mkdir -p "$(dirname "$ui")"
+          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-filesize 1048576 "$UI_URL" -o "$ui"
+        fi
+        python3 - "$WS/ci" "$DEVICE" "$ui" <<'PY'
+        from pathlib import Path
+        import sys
+        sys.path.insert(0, sys.argv[1])
+        from make_inputs_sys import prepare_ui_identity
+        print(prepare_ui_identity(Path(sys.argv[2]), Path(sys.argv[3])))
+        PY
+    - name: Choose voice pack source
+      id: voice
+      env:
+        VOICE_PACKS_URL: ${{ inputs.voice_packs_url || secrets.IOS27_VOICE_PACKS_URL }}
+      run: |
+        if [[ -z "$VOICE_PACKS_URL" ]]; then echo "build=yes" >> "$GITHUB_OUTPUT"; fi
+    - name: Check out pinned AudioReach graph services
+      uses: actions/checkout@v4
+      if: ${{ steps.voice.outputs.build == 'yes' }}
+      with:
+        repository: AudioReach/audioreach-graphservices
+        path: work/graphservices
+        ref: 49cabef6adee2939530591220537d563519866dc
+        fetch-depth: 1
+        persist-credentials: false
+    - name: Install AudioReach build tools
+      if: ${{ steps.voice.outputs.build == 'yes' }}
+      run: |
+        sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends clang
+    - name: Prepare and verify all three voice packs
+      env:
+        VOICE_PACKS_URL: ${{ inputs.voice_packs_url || secrets.IOS27_VOICE_PACKS_URL }}
+      run: |
+        set -euo pipefail
+        python3 "$WS/ci/make_voice_packs.py" --device "$DEVICE" --graph "$WS/work/graphservices" \
+          --output "$RUNNER_TEMP/board/cache/marble-voice-local/packs" --archive-url-env VOICE_PACKS_URL
+    - name: Write board input hashes
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP/board"
+        sha256sum inputs/sdk/sensor-work/registry/vendor.bin cache/device-identity/d37/*.im4p \
+          cache/marble-voice-local/packs/*.pack > SHA256SUMS
+        sha256sum -c SHA256SUMS
+    - name: Upload board inputs
+      uses: actions/upload-artifact@v4
+      with:
+        name: marble-os27-board-${{ github.run_id }}
+        path: ${{ runner.temp }}/board/
+        if-no-files-found: error
+        retention-days: 7
+        overwrite: true
   sdk:
+    needs: preflight
+    if: ${{ !inputs.board_only }}
     name: Build os27 kernel SDK inputs (legacy producer -> inputs/sdk, inputs/kernel)
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner_label }}
     timeout-minutes: 360
     env:
       DEVICE: ${{ github.workspace }}/work/UniXNU
+      DEFAULT_KEY: 158a0b91d6d35e17
+      SOURCE_REPOSITORY: ${{ inputs.source_repository }}
+      LEGACY_COMMIT: ${{ inputs.legacy_commit }}
+      OS27_LEGACY_REF: ${{ inputs.os27_legacy_ref }}
       OS27_SRC: ${{ github.workspace }}/work/os27-src
       OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble/ios27_24B119
     steps:
-    - name: Check out workflow tools
-      uses: actions/checkout@v4
-      with:
-        path: tools-repo
-        fetch-depth: 1
-        sparse-checkout: ci
-    - name: Expose workflow helper scripts
+    - name: Materialise make_inputs_sdk.py
       run: |
         set -euo pipefail
-        rm -rf "$WS/ci"
-        ln -sfn "$WS/tools-repo/ci" "$WS/ci"
-        test -f "$WS/ci/make_inputs_sdk.py"
-        test -f "$WS/ci/make_inputs_sys.py"
-        test -f "$WS/ci/make_inputs_runtime.py"
-        test -f "$WS/ci/fetch_ath12k_sources.py"
-        ls -la "$WS/ci"
+        python3 - "$WS/ci" <<'PY'
+        import base64, pathlib, sys, zlib
+        dest = pathlib.Path(sys.argv[1])
+        dest.mkdir(parents=True, exist_ok=True)
+        files = {
+            'make_inputs_sdk.py': (
+        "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"
+        ),
+        }
+        for name, encoded in files.items():
+            dest.joinpath(name).write_bytes(zlib.decompress(base64.b64decode(encoded)))
+        print('bundled helpers:', sorted(path.name for path in dest.iterdir()))
+        PY
+        chmod +x "$WS/ci/"*.py
+        python3 -m py_compile "$WS/ci/"*.py
     - name: Check out os27 legacy source (3927d9ea era)
       uses: actions/checkout@v4
       with:
@@ -94,6 +579,7 @@ jobs:
         path: work/os27-src
         fetch-depth: 1
         token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
+        persist-credentials: false
     - name: Verify os27 legacy source layout
       run: |
         set -euo pipefail
@@ -123,7 +609,7 @@ jobs:
           fi
         done
         if [[ "$missing" -ne 0 ]]; then
-          echo "os27 ref '${{ inputs.os27_legacy_ref }}' does not ship the legacy ios18/ + build_ios27_* layout." >&2
+          echo "os27 ref '$OS27_LEGACY_REF' does not ship the legacy ios18/ + build_ios27_* layout." >&2
           echo "Pin source_ref to 3927d9eada6ff109341f8ae2b8ab5f5ed1aa7b67 (last legacy-layout os27 commit)." >&2
           exit 1
         fi
@@ -132,7 +618,7 @@ jobs:
       run: |
         set -euo pipefail
         mkdir -p "$GITHUB_WORKSPACE/work" "$RUNNER_TEMP/legacy-dl"
-        archive_url="https://github.com/${{ inputs.source_repository }}/archive/${{ inputs.legacy_commit }}.zip"
+        archive_url="https://github.com/$SOURCE_REPOSITORY/archive/$LEGACY_COMMIT.zip"
         legacy_src=""
         if curl --fail --location --retry 6 --retry-all-errors --retry-delay 5 "$archive_url" -o "$RUNNER_TEMP/legacy.zip"; then
           echo "Downloaded legacy archive: $(du -h "$RUNNER_TEMP/legacy.zip" | cut -f1)"
@@ -141,8 +627,8 @@ jobs:
         else
           echo "::warning::legacy archive download failed, falling back to git fetch by commit"
           git init -q "$RUNNER_TEMP/legacy-git"
-          git -C "$RUNNER_TEMP/legacy-git" remote add origin "https://github.com/${{ inputs.source_repository }}.git"
-          git -C "$RUNNER_TEMP/legacy-git" fetch --depth 1 origin "${{ inputs.legacy_commit }}"
+          git -C "$RUNNER_TEMP/legacy-git" remote add origin "https://github.com/$SOURCE_REPOSITORY.git"
+          git -C "$RUNNER_TEMP/legacy-git" fetch --depth 1 origin "$LEGACY_COMMIT"
           git -C "$RUNNER_TEMP/legacy-git" checkout -q FETCH_HEAD
           legacy_src="$RUNNER_TEMP/legacy-git"
         fi
@@ -484,7 +970,7 @@ jobs:
         set -euo pipefail
         mkdir -p "$RUNNER_TEMP/sdk-export"
         python3 "$WS/ci/make_inputs_sdk.py" --output "$OUTPUT" --root "$ROOT"
-        tar -C "$ROOT/inputs" -cf - sdk kernel | tar -C "$RUNNER_TEMP/sdk-export" -xf -
+        COPYFILE_DISABLE=1 tar --exclude=.git -C "$ROOT/inputs" -cf "$RUNNER_TEMP/sdk-export/sdk.tar" sdk kernel
         cp "$ROOT/inputs-sdk-report.json" "$RUNNER_TEMP/sdk-export/"
         echo "sdk inputs:"
         du -sh "$ROOT/inputs/sdk" "$ROOT/inputs/kernel"
@@ -524,37 +1010,260 @@ jobs:
         path: ${{ runner.temp }}/sdk-export/
         if-no-files-found: warn
         retention-days: 7
+        overwrite: true
   inputs:
+    needs: preflight
+    if: ${{ !inputs.board_only }}
     name: Build 24C101 system, firmware, Mesa and runtime inputs
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner_label }}
     timeout-minutes: 360
     env:
-      DEVICE: ${{ github.workspace }}/work/UniXNU-marble
+      DEVICE: ${{ github.workspace }}/work/UniXNU
     steps:
-    - name: Check out workflow tools
-      uses: actions/checkout@v4
-      with:
-        path: tools-repo
-        fetch-depth: 1
-        sparse-checkout: ci
-    - name: Expose workflow helper scripts
+    - name: Materialise make_inputs_sys.py
       run: |
         set -euo pipefail
-        rm -rf "$WS/ci"
-        ln -sfn "$WS/tools-repo/ci" "$WS/ci"
-        test -f "$WS/ci/make_inputs_sdk.py"
-        test -f "$WS/ci/make_inputs_sys.py"
-        test -f "$WS/ci/make_inputs_runtime.py"
-        test -f "$WS/ci/fetch_ath12k_sources.py"
-        ls -la "$WS/ci"
+        python3 - "$WS/ci" <<'PY'
+        import base64, pathlib, sys, zlib
+        dest = pathlib.Path(sys.argv[1])
+        dest.mkdir(parents=True, exist_ok=True)
+        files = {
+            'make_inputs_sys.py': (
+        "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"
+        ),
+        }
+        for name, encoded in files.items():
+            dest.joinpath(name).write_bytes(zlib.decompress(base64.b64decode(encoded)))
+        print('bundled helpers:', sorted(path.name for path in dest.iterdir()))
+        PY
+        chmod +x "$WS/ci/"*.py
+        python3 -m py_compile "$WS/ci/"*.py
+    - name: Materialise make_inputs_runtime.py
+      run: |
+        set -euo pipefail
+        python3 - "$WS/ci" <<'PY'
+        import base64, pathlib, sys, zlib
+        dest = pathlib.Path(sys.argv[1])
+        dest.mkdir(parents=True, exist_ok=True)
+        files = {
+            'make_inputs_runtime.py': (
+        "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"
+        "j04Q4BuKIHBYCvygYvAfjhDfHA=="
+        ),
+        }
+        for name, encoded in files.items():
+            dest.joinpath(name).write_bytes(zlib.decompress(base64.b64decode(encoded)))
+        print('bundled helpers:', sorted(path.name for path in dest.iterdir()))
+        PY
+        chmod +x "$WS/ci/"*.py
+        python3 -m py_compile "$WS/ci/"*.py
+    - name: Materialise fetch_ath12k_sources.py
+      run: |
+        set -euo pipefail
+        python3 - "$WS/ci" <<'PY'
+        import base64, pathlib, sys, zlib
+        dest = pathlib.Path(sys.argv[1])
+        dest.mkdir(parents=True, exist_ok=True)
+        files = {
+            'fetch_ath12k_sources.py': (
+        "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"
+        "+aAQRYhKlpGOLKPxnGcZESvLeDA0sCz6B0d+qCo="
+        ),
+        }
+        for name, encoded in files.items():
+            dest.joinpath(name).write_bytes(zlib.decompress(base64.b64decode(encoded)))
+        print('bundled helpers:', sorted(path.name for path in dest.iterdir()))
+        PY
+        chmod +x "$WS/ci/"*.py
+        python3 -m py_compile "$WS/ci/"*.py
     - name: Check out os27 consumer source
       uses: actions/checkout@v4
       with:
         repository: ${{ inputs.source_repository }}
         ref: ${{ inputs.source_ref }}
-        path: work/UniXNU-marble
+        path: work/UniXNU
         fetch-depth: 1
         token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
+        persist-credentials: false
     - name: Check out NativeMetal (pinned eb6225c)
       uses: actions/checkout@v4
       with:
@@ -562,6 +1271,7 @@ jobs:
         ref: eb6225cd497d5d55b32347a62bd60c5037ddf881
         path: work/upstream/NativeMetal
         fetch-depth: 1
+        persist-credentials: false
     - name: Check macOS SDK and AEA support
       run: |
         set -euo pipefail
@@ -576,7 +1286,7 @@ jobs:
     - name: Install universal build tools
       run: |
         set -euo pipefail
-        brew install llvm lld dtc mtools lzfse meson ninja bison flex cmake pkg-config zstd
+        brew install make llvm lld dtc mtools lzfse meson ninja bison flex cmake pkg-config zstd
         if [[ ! -e /opt/homebrew/opt/llvm ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix llvm)" /opt/homebrew/opt/llvm; fi
         if [[ ! -e /opt/homebrew/opt/lld ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix lld)" /opt/homebrew/opt/lld; fi
         for formula in llvm lld bison flex zstd; do
@@ -584,31 +1294,21 @@ jobs:
           if [[ -d "$prefix/bin" ]]; then echo "$prefix/bin" >> "$GITHUB_PATH"; fi
         done
         echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
-    - name: Resolve 24C101 IPSW URL
+    - name: Select marble storage profile
       run: |
         set -euo pipefail
-        python3 - "${{ inputs.ipsw_24c101_url }}" <<'PY' >> "$GITHUB_ENV"
-        import json, sys, urllib.request
-        given = sys.argv[1].strip()
-        if given:
-            url = given
-        else:
-            api = 'https://api.ipsw.me/v4/device/iPhone12,1?type=ipsw'
-            with urllib.request.urlopen(api, timeout=60) as response:
-                payload = json.load(response)
-            candidates = []
-            for item in payload.get('firmwares', []):
-                if item.get('buildid') == '24C101' or (item.get('version') == '27.3.1' and item.get('buildid') == '24C101'):
-                    candidates.append(item)
-            if not candidates:
-                candidates = [i for i in payload.get('firmwares', []) if i.get('version') == '27.3.1']
-            if not candidates:
-                raise SystemExit('24C101 IPSW not found in ipsw.me; pass ipsw_24c101_url')
-            url = candidates[0]['url']
-        print('IPSW_URL=' + url)
+        python3 - "$DATA_GIB" "$DEVICE/profiles/storage.json" <<'PY'
+        import json, pathlib, sys
+        gib = int(sys.argv[1])
+        if gib not in (64, 240):
+            raise SystemExit('data_logical_gib must be 64 or 240')
+        path = pathlib.Path(sys.argv[2])
+        spec = json.loads(path.read_text())
+        spec['data_logical_bytes'] = gib * (1024 ** 3)
+        path.write_text(json.dumps(spec, indent=2) + '\n')
+        print(f'selected data profile: {gib} GiB ({spec["data_logical_bytes"]} bytes)')
         PY
-        echo "IPSW_URL=$IPSW_URL"
-        test -n "$IPSW_URL"
+        shasum -a 256 "$DEVICE/profiles/storage.json"
     - name: Prepare Marble UEFI host tools
       run: |
         set -euo pipefail
@@ -627,6 +1327,8 @@ jobs:
         cd "$DEVICE"
         python3 scripts/prepare_firmware.py
         test -d "$DEVICE/firmware/Mu-Silicium/Mu_Basecore/BaseTools"
+        set -euo pipefail
+        export PYTHON_COMMAND="$WS/tools/marble-build/venv/bin/python"
         make -C "$DEVICE/firmware/Mu-Silicium/Mu_Basecore/BaseTools/Source/C" -j4
         test -x "$DEVICE/firmware/Mu-Silicium/Mu_Basecore/BaseTools/Source/C/bin/GenFw"
         ls -l "$WS/tools/marble-build/bin" | head -15
@@ -634,60 +1336,21 @@ jobs:
       run: |
         set -euo pipefail
         python3 "$WS/ci/fetch_ath12k_sources.py" "$DEVICE"
-    - name: Extract optional sensor registry source
-      run: |
-        set -euo pipefail
-        URL="${{ inputs.sensor_registry_url }}"
-        if [[ -z "$URL" ]]; then
-          echo "sensor_registry_url not provided; kernel build needs inputs/sdk/sensor-work/registry/vendor.bin" >&2
-          exit 0
-        fi
-        python3 - "$URL" "$RUNNER_TEMP/sensor-src" <<'PY' >> "$GITHUB_ENV"
-        import pathlib, shutil, sys, tarfile, urllib.request, zipfile
-        url, dest = sys.argv[1], pathlib.Path(sys.argv[2])
-        shutil.rmtree(dest, ignore_errors=True); dest.mkdir(parents=True)
-        archive = dest.with_suffix('.download')
-        with urllib.request.urlopen(url, timeout=600) as response, archive.open('wb') as out:
-            shutil.copyfileobj(response, out, 4 << 20)
-        extract = dest / 'x'; extract.mkdir()
-        if tarfile.is_tarfile(archive):
-            with tarfile.open(archive) as bundle:
-                for member in bundle.getmembers():
-                    target = (extract / member.name).resolve()
-                    if not str(target).startswith(str(extract.resolve())):
-                        raise SystemExit('unsafe tar member ' + member.name)
-                bundle.extractall(extract)
-        elif zipfile.is_zipfile(archive):
-            with zipfile.ZipFile(archive) as bundle:
-                for name in bundle.namelist():
-                    target = (extract / name).resolve()
-                    if not str(target).startswith(str(extract.resolve())):
-                        raise SystemExit('unsafe zip member ' + name)
-                bundle.extractall(extract)
-        else:
-            raise SystemExit('sensor registry archive must be tar or zip')
-        matches = sorted(p.parent for p in extract.rglob('_etc_sensors_config.lst'))
-        if len(matches) != 1:
-            raise SystemExit(f'expected one _etc_sensors_config.lst in archive, found {matches}')
-        print('SENSOR_SOURCE=' + str(matches[0]))
-        PY
-        cat "$SENSOR_SOURCE/_etc_sensors_config.lst" | head -3
     - name: Materialise 24C101 system inputs and firmware
+      env:
+        IPSW_URL: ${{ inputs.ipsw_24c101_url || secrets.IOS27_SYSTEM_ZIP_URL }}
       run: |
         set -euo pipefail
-        args=(--device "$DEVICE" --root "$ROOT" --ipsw "$IPSW_URL" --cache "$ROOT/build/sys-inputs-cache"
-              --unique-chip-id "${{ inputs.unique_chip_id }}" --mounts-file "$ROOT/build/mounts.json")
-        if [[ -n "${SENSOR_SOURCE:-}" ]]; then
-          args+=(--sensor-source "$SENSOR_SOURCE")
-        fi
-        python3 "$WS/ci/make_inputs_sys.py" "${args[@]}"
+        mkdir -p "$ROOT/build"
+        python3 "$WS/ci/make_inputs_sys.py" --device "$DEVICE" --root "$ROOT" --ipsw "$IPSW_URL" \
+          --cache "$ROOT/build/sys-inputs-cache" --unique-chip-id "$CHIP_ID" --mounts-file "$ROOT/build/mounts.json"
     - name: Build Marble UEFI applications and platform firmware
       run: |
         set -euo pipefail
         cd "$DEVICE"
         OUT="$ROOT/build/firmware-apps"
         rm -rf "$OUT"
-        python3 scripts/build_firmware.py "$OUT" > "$ROOT/build/firmware-apps.log" 2>&1 || {
+        "$WS/tools/marble-build/venv/bin/python" scripts/build_firmware.py "$OUT" > "$ROOT/build/firmware-apps.log" 2>&1 || {
           tail -n 200 "$ROOT/build/firmware-apps.log"; exit 1; }
         APP_DIR="$OUT/Build/MarbleBoot/RELEASE_CLANGPDB/AARCH64"
         for name in UniXNU.efi DarwinBoot.efi MarbleBootstrap.efi; do
@@ -711,43 +1374,16 @@ jobs:
         cd "$UEFI"
         build -p Platforms/Xiaomi/marblePkg/marble.dsc -a AARCH64 -b RELEASE -t CLANGPDB -n 8 \
           -D FD_BASE=0xA7100000 -D FD_SIZE=0x300000 -D FD_BLOCKS=0x300 \
-          -D DEVICE_MODEL=marble -D MEMORY_PROTECTION=TRUE -D SHIP_MODE=FALSE \
+          -D DEVICE_MODEL=0 -D MEMORY_PROTECTION=TRUE -D SHIP_MODE=FALSE \
           -D BUILDID_STRING=marble -D ENABLE_SECUREBOOT=0 > "$ROOT/build/firmware-platform.log" 2>&1 || {
           tail -n 200 "$ROOT/build/firmware-platform.log"; exit 1; }
         FD="$UEFI/Build/marblePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd"
         test -f "$FD"
         size="$(wc -c < "$FD" | tr -d ' ')"
         test "$size" = 3145728 || { echo "unexpected SILICIUM_UEFI.fd size $size" >&2; exit 1; }
+        cp "$FD" "$ROOT/inputs/firmware/uefi/SILICIUM_UEFI.fd"
         echo "UEFI apps + platform FD ready ($size bytes)"
         ls -la "$ROOT/inputs/firmware/uefi"
-    - name: Stage optional UI identity and voice packs
-      run: |
-        set -euo pipefail
-        UI="$WS/cache/device-identity/d37/DeviceTree.d37ap.raw.im4p"
-        UI_URL="${{ inputs.ui_identity_url }}"
-        if [[ -z "$UI_URL" && -n "${{ secrets.IOS27_UI_IDENTITY_URL }}" ]]; then UI_URL="${{ secrets.IOS27_UI_IDENTITY_URL }}"; fi
-        if [[ -n "$UI_URL" ]]; then
-          mkdir -p "$(dirname "$UI")"
-          curl --fail --location --retry 4 --retry-all-errors "$UI_URL" -o "$UI"
-        fi
-        if [[ -f "$UI" ]]; then
-          echo "6c219a2ec98063d0ffc2eebeb690ee261a7c2c5ce58408f697ffb245222723ac  $UI" | shasum -a 256 -c - || {
-            echo "UI identity device tree differs from pin; remove $UI or fix ui_identity_url" >&2; exit 1; }
-        fi
-        PACKS="$WS/cache/marble-voice-local"
-        PACK_URL="${{ inputs.voice_packs_url }}"
-        if [[ -z "$PACK_URL" && -n "${{ secrets.IOS27_VOICE_PACKS_URL }}" ]]; then PACK_URL="${{ secrets.IOS27_VOICE_PACKS_URL }}"; fi
-        if [[ -n "$PACK_URL" ]]; then
-          mkdir -p "$RUNNER_TEMP/voice-dl"
-          curl --fail --location --retry 4 --retry-all-errors "$PACK_URL" -o "$RUNNER_TEMP/voice-dl/voice.tar.gz"
-          tar -C "$PACKS" -xzf "$RUNNER_TEMP/voice-dl/voice.tar.gz" 2>/dev/null || {
-            mkdir -p "$PACKS"; tar -C "$PACKS" -xzf "$RUNNER_TEMP/voice-dl/voice.tar.gz"; }
-        fi
-        if [[ -f "$PACKS/packs/single.pack" ]]; then
-          echo "voice packs present: $(ls -l "$PACKS/packs" | wc -l) entries"
-        else
-          echo "::warning::voice packs missing at $PACKS/packs/single.pack (set voice_packs_url or IOS27_VOICE_PACKS_URL)"
-        fi
     - name: Build Mesa iOS cross static libraries
       run: |
         set -euo pipefail
@@ -848,25 +1484,12 @@ jobs:
       run: |
         set -euo pipefail
         STAGE="$RUNNER_TEMP/universal-inputs-export"
-        rm -rf "$STAGE"; mkdir -p "$STAGE/inputs/system/ipsw" "$STAGE/cache"
-        cp -R "$ROOT/inputs/firmware" "$STAGE/inputs/firmware"
-        cp "$ROOT/inputs/board.json" "$ROOT/inputs/identity.adt" "$STAGE/inputs/"
-        cp "$ROOT/inputs/system/libraries.json" "$STAGE/inputs/system/"
-        for f in "$ROOT"/inputs/system/ipsw/*.trustcache "$ROOT"/inputs/system/ipsw/DeviceTree.*; do
-          [[ -f "$f" ]] && cp "$f" "$STAGE/inputs/system/ipsw/"
-        done
-        cp -R "$ROOT/inputs/runtime" "$STAGE/inputs/runtime"
-        cp -R "$ROOT/inputs/mesa-source" "$ROOT/inputs/mesa-build" "$STAGE/inputs/"
-        cp "$ROOT/inputs/mesa-build.cross" "$ROOT/inputs/nm_air_precompile" "$STAGE/inputs/"
-        if [[ -f "$ROOT/inputs/sdk/sensor-work/registry/vendor.bin" ]]; then
-          mkdir -p "$STAGE/inputs/sdk/sensor-work/registry"
-          cp "$ROOT/inputs/sdk/sensor-work/registry/"* "$STAGE/inputs/sdk/sensor-work/registry/"
-        fi
-        [[ -f "$ROOT/inputs-sys-report.json" ]] && cp "$ROOT/inputs-sys-report.json" "$STAGE/"
-        for rel in device-identity/d37/DeviceTree.d37ap.raw.im4p marble-voice-local/packs/single.pack; do
-          src="$WS/cache/$rel"
-          if [[ -f "$src" ]]; then mkdir -p "$STAGE/cache/$(dirname "$rel")"; cp "$src" "$STAGE/cache/$rel"; fi
-        done
+        mkdir -p "$STAGE"
+        cd "$ROOT/inputs"
+        COPYFILE_DISABLE=1 tar -cf "$STAGE/inputs.tar" firmware board.json identity.adt \
+          system/libraries.json system/ipsw/*.trustcache system/ipsw/DeviceTree.* \
+          runtime mesa-source mesa-build mesa-build.cross nm_air_precompile
+        cp "$ROOT/inputs-sys-report.json" "$STAGE/"
         du -sh "$STAGE"
     - name: Detach mounted system volumes
       if: ${{ always() }}
@@ -907,40 +1530,155 @@ jobs:
         path: ${{ runner.temp }}/universal-inputs-export/
         if-no-files-found: warn
         retention-days: 7
+        overwrite: true
   build:
+    if: ${{ !inputs.board_only }}
     name: Assemble inputs and build development image
     needs:
     - sdk
     - inputs
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner_label }}
     timeout-minutes: 360
     env:
-      DEVICE: ${{ github.workspace }}/work/UniXNU-marble
+      DEVICE: ${{ github.workspace }}/work/UniXNU
     steps:
-    - name: Check out workflow tools
-      uses: actions/checkout@v4
-      with:
-        path: tools-repo
-        fetch-depth: 1
-        sparse-checkout: ci
-    - name: Expose workflow helper scripts
+    - name: Materialise make_inputs_sys.py
       run: |
         set -euo pipefail
-        rm -rf "$WS/ci"
-        ln -sfn "$WS/tools-repo/ci" "$WS/ci"
-        test -f "$WS/ci/make_inputs_sdk.py"
-        test -f "$WS/ci/make_inputs_sys.py"
-        test -f "$WS/ci/make_inputs_runtime.py"
-        test -f "$WS/ci/fetch_ath12k_sources.py"
-        ls -la "$WS/ci"
+        python3 - "$WS/ci" <<'PY'
+        import base64, pathlib, sys, zlib
+        dest = pathlib.Path(sys.argv[1])
+        dest.mkdir(parents=True, exist_ok=True)
+        files = {
+            'make_inputs_sys.py': (
+        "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"
+        ),
+        }
+        for name, encoded in files.items():
+            dest.joinpath(name).write_bytes(zlib.decompress(base64.b64decode(encoded)))
+        print('bundled helpers:', sorted(path.name for path in dest.iterdir()))
+        PY
+        chmod +x "$WS/ci/"*.py
+        python3 -m py_compile "$WS/ci/"*.py
     - name: Check out os27 consumer source
       uses: actions/checkout@v4
       with:
         repository: ${{ inputs.source_repository }}
         ref: ${{ inputs.source_ref }}
-        path: work/UniXNU-marble
+        path: work/UniXNU
         fetch-depth: 1
         token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
+        persist-credentials: false
+    - name: Select marble storage profile
+      run: |
+        set -euo pipefail
+        python3 - "$DATA_GIB" "$DEVICE/profiles/storage.json" <<'PY'
+        import json, pathlib, sys
+        gib = int(sys.argv[1])
+        if gib not in (64, 240):
+            raise SystemExit('data_logical_gib must be 64 or 240')
+        path = pathlib.Path(sys.argv[2])
+        spec = json.loads(path.read_text())
+        spec['data_logical_bytes'] = gib * (1024 ** 3)
+        path.write_text(json.dumps(spec, indent=2) + '\n')
+        print(f'selected data profile: {gib} GiB ({spec["data_logical_bytes"]} bytes)')
+        PY
+        shasum -a 256 "$DEVICE/profiles/storage.json"
     - name: Check out NativeMetal (pinned eb6225c)
       uses: actions/checkout@v4
       with:
@@ -948,6 +1686,7 @@ jobs:
         ref: eb6225cd497d5d55b32347a62bd60c5037ddf881
         path: work/upstream/NativeMetal
         fetch-depth: 1
+        persist-credentials: false
     - name: Check out QcomBaseband (pinned dd0199c)
       uses: actions/checkout@v4
       with:
@@ -955,6 +1694,7 @@ jobs:
         ref: dd0199cf3300764ed52b23f4a47761f91fab21a2
         path: work/upstream/QcomBaseband-marble
         fetch-depth: 1
+        persist-credentials: false
     - name: Check out unixnu-xigua (pinned cba129f)
       uses: actions/checkout@v4
       with:
@@ -962,6 +1702,7 @@ jobs:
         ref: cba129f3219ab6786309a7ac3ab7e198966a869e
         path: work/upstream/unixnu-xigua
         fetch-depth: 1
+        persist-credentials: false
     - name: Check macOS SDK and AEA support
       run: |
         set -euo pipefail
@@ -976,7 +1717,7 @@ jobs:
     - name: Install universal build tools
       run: |
         set -euo pipefail
-        brew install llvm lld dtc mtools lzfse meson ninja bison flex cmake pkg-config zstd
+        brew install make llvm lld dtc mtools lzfse meson ninja bison flex cmake pkg-config zstd
         if [[ ! -e /opt/homebrew/opt/llvm ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix llvm)" /opt/homebrew/opt/llvm; fi
         if [[ ! -e /opt/homebrew/opt/lld ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix lld)" /opt/homebrew/opt/lld; fi
         for formula in llvm lld bison flex zstd; do
@@ -992,9 +1733,36 @@ jobs:
           sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --default-toolchain none
         fi
         echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        export PATH="$HOME/.cargo/bin:$PATH"
         rustup toolchain install 1.98.0 --profile minimal --component rust-src
         rustup target add aarch64-apple-ios --toolchain 1.98.0
         rustc +1.98.0 --print sysroot
+    - name: Prepare firmware paths and host tools
+      run: |
+        set -euo pipefail
+        mkdir -p "$WS/tools/marble-build/bin" "$WS/tools/marble-build/venv"
+        python3 -m venv "$WS/tools/marble-build/venv"
+        "$WS/tools/marble-build/venv/bin/python" -m pip install --disable-pip-version-check -q --upgrade pip
+        "$WS/tools/marble-build/venv/bin/python" -m pip install --disable-pip-version-check -q \
+          -r "$DEVICE/firmware/source/pip-requirements.txt"
+        LLVM="$(brew --prefix llvm)/bin"
+        LLD="$(brew --prefix lld)/bin"
+        for t in clang llvm-ar llvm-lib llvm-objcopy llvm-nm llvm-rc llvm-strip llvm-objdump lld-link ld.lld; do
+          if [[ -x "$LLVM/$t" ]]; then ln -sfn "$LLVM/$t" "$WS/tools/marble-build/bin/$t"
+          elif [[ -x "$LLD/$t" ]]; then ln -sfn "$LLD/$t" "$WS/tools/marble-build/bin/$t"
+          else echo "missing tool $t" >&2; exit 1; fi
+        done
+        cd "$DEVICE"
+        python3 scripts/prepare_firmware.py
+        test -d "$DEVICE/firmware/Mu-Silicium/Mu_Basecore/BaseTools"
+    - name: Fetch pinned QcomIris sources
+      run: |
+        python3 "$DEVICE/shared/sources/QcomIris/tools/fetch-sources.py"
+    - name: Download board inputs
+      uses: actions/download-artifact@v4
+      with:
+        name: marble-os27-board-${{ github.run_id }}
+        path: ${{ runner.temp }}/board-dl
     - name: Download sdk inputs
       uses: actions/download-artifact@v4
       with:
@@ -1008,71 +1776,64 @@ jobs:
     - name: Restore sdk and universal inputs
       run: |
         set -euo pipefail
-        mkdir -p "$ROOT/inputs" "$WS/cache"
-        if [[ -d "$RUNNER_TEMP/sdk-dl/sdk" ]]; then
-          tar -C "$RUNNER_TEMP/sdk-dl" -cf - sdk kernel | tar -C "$ROOT/inputs" -xf -
-        fi
-        if [[ -d "$RUNNER_TEMP/inputs-dl/inputs" ]]; then
-          tar -C "$RUNNER_TEMP/inputs-dl/inputs" -cf - . | tar -C "$ROOT/inputs" -xf -
-        fi
-        if [[ -d "$RUNNER_TEMP/inputs-dl/cache" ]]; then
-          tar -C "$RUNNER_TEMP/inputs-dl/cache" -cf - . | tar -C "$WS/cache" -xf -
-        fi
+        mkdir -p "$ROOT/inputs" "$WS/cache" "$ROOT/build"
+        tar -C "$ROOT/inputs" -xf "$RUNNER_TEMP/sdk-dl/sdk.tar"
+        tar -C "$ROOT/inputs" -xf "$RUNNER_TEMP/inputs-dl/inputs.tar"
+        cp "$RUNNER_TEMP/sdk-dl/inputs-sdk-report.json" "$ROOT/"
+        (cd "$RUNNER_TEMP/board-dl" && shasum -a 256 -c SHA256SUMS)
+        tar -C "$RUNNER_TEMP/board-dl/inputs" -cf - . | tar -C "$ROOT/inputs" -xf -
+        tar -C "$RUNNER_TEMP/board-dl/cache" -cf - . | tar -C "$WS/cache" -xf -
+        test -s "$ROOT/inputs/sdk/tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837/.LDFLAGS"
         chmod +x "$ROOT/inputs/nm_air_precompile"
+        fd="$ROOT/firmware/tree/Build/marblePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd"
+        mkdir -p "$(dirname "$fd")"
+        cp "$ROOT/inputs/firmware/uefi/SILICIUM_UEFI.fd" "$fd"
+        test "$(wc -c < "$fd" | tr -d ' ')" = 3145728
         ls -la "$ROOT/inputs"
-    - name: Resolve 24C101 IPSW URL
+    - name: Mount verified 24C101 system images
+      env:
+        IPSW_URL: ${{ inputs.ipsw_24c101_url || secrets.IOS27_SYSTEM_ZIP_URL }}
       run: |
         set -euo pipefail
-        python3 - "${{ inputs.ipsw_24c101_url }}" <<'PY' >> "$GITHUB_ENV"
-        import json, sys, urllib.request
-        given = sys.argv[1].strip()
-        if given:
-            url = given
-        else:
-            api = 'https://api.ipsw.me/v4/device/iPhone12,1?type=ipsw'
-            with urllib.request.urlopen(api, timeout=60) as response:
-                payload = json.load(response)
-            candidates = []
-            for item in payload.get('firmwares', []):
-                if item.get('buildid') == '24C101' or (item.get('version') == '27.3.1' and item.get('buildid') == '24C101'):
-                    candidates.append(item)
-            if not candidates:
-                candidates = [i for i in payload.get('firmwares', []) if i.get('version') == '27.3.1']
-            if not candidates:
-                raise SystemExit('24C101 IPSW not found in ipsw.me; pass ipsw_24c101_url')
-            url = candidates[0]['url']
-        print('IPSW_URL=' + url)
-        PY
-        echo "IPSW_URL=$IPSW_URL"
-        test -n "$IPSW_URL"
-    - name: Extract 24C101 DMGs, mount volumes and verify build inputs
-      run: |
-        set -euo pipefail
+        mkdir -p "$ROOT/build"
         python3 "$WS/ci/make_inputs_sys.py" --device "$DEVICE" --root "$ROOT" --ipsw "$IPSW_URL" \
-          --cache "$ROOT/build/sys-inputs-cache" --unique-chip-id "${{ inputs.unique_chip_id }}" \
-          --mounts-file "$ROOT/build/mounts.json"
-        python3 - "$WS/cache/device-identity/d37/DeviceTree.d37ap.raw.im4p" \
-          "$WS/cache/marble-voice-local/packs/single.pack" <<'PY'
-        import hashlib, pathlib, sys
-        pins = {sys.argv[1]: '6c219a2ec98063d0ffc2eebeb690ee261a7c2c5ce58408f697ffb245222723ac',
-                sys.argv[2]: '62a7133ce54113b04184036b78740fbd372905839ea2bebdec3e8df69693732b'}
-        for path, expected in pins.items():
-            p = pathlib.Path(path)
-            if not p.is_file():
-                raise SystemExit('missing optional device cache input: ' + path)
-            digest = hashlib.sha256(p.read_bytes()).hexdigest()
-            if digest != expected:
-                raise SystemExit(f'{path}: sha256 {digest} differs from pin {expected}')
-            print('verified', path)
+          --cache "$ROOT/build/sys-inputs-cache" --unique-chip-id "$CHIP_ID" --mounts-file "$ROOT/build/mounts.json"
+    - name: Adapt first runtime build to board-services-v1
+      run: |
+        set -euo pipefail
+        python3 - "$DEVICE/scripts/build_device.py" <<'PY'
+        from pathlib import Path
+        import sys
+        path = Path(sys.argv[1])
+        source = path.read_text()
+        old = '''    retired = {bytes.fromhex(info['launchd_signature']['cdhash']),
+                       bytes.fromhex(info['phone_ui_cdhash']),
+                       bytes.fromhex(info['cdhash'])}'''
+        if source.count(old) != 1:
+            raise SystemExit('Unexpected build_device.py runtime contract. Check source_ref.')
+        # A fresh board-services addon has no prior UI or GPU binaries to retire.
+        new = '''    if info.pop('bootstrap', None) == 'board-services-v1':
+                if ('phone_ui_cdhash' in info or 'cdhash' in info or info['build'] != SYSTEM['build']
+                        or info['abi'] != 'submit-manifest'
+                        or info['addon_sha256'] != digest(base/'runtime.gpuaddon')
+                        or info['trust_cache_sha256'] != digest(base/'owner.trustcache')):
+                    raise ValueError('Inconsistent initial board services report')
+                retired = {bytes.fromhex(info['launchd_signature']['cdhash'])}
+            else:
+        ''' + '\n'.join('    ' + line for line in old.splitlines())
+        patched = source.replace(old, new)
+        compile(patched, str(path), 'exec')
+        path.write_text(patched)
         PY
     - name: Prepare build workspace and verify inputs
       run: |
         set -euo pipefail
-        python3 -m venv "$WS/tools/marble-build/venv"
-        python3 - <<'PY'
-        import hashlib, pathlib, sys
+        python3 - "$DATA_GIB" <<'PY'
+        import hashlib, json, pathlib, sys
         root = pathlib.Path(__import__('os').environ['ROOT'])
         ws = pathlib.Path(__import__('os').environ['WS'])
+        device = pathlib.Path(__import__('os').environ['DEVICE'])
+        expected_data_bytes = int(sys.argv[1]) * (1024 ** 3)
         required = [
             root/'inputs/sdk/tree/scripts/build-boot-runtime.py',
             root/'inputs/sdk/xnu/bsd/kern/ubc_subr.c',
@@ -1099,10 +1860,25 @@ jobs:
         missing = [str(p) for p in required if not p.is_file()]
         if missing:
             raise SystemExit('missing build inputs:\n  ' + '\n  '.join(missing))
+        board = json.loads((root/'inputs/board.json').read_text())
+        if board.get('data_logical_bytes') != expected_data_bytes:
+            raise SystemExit(f"board data geometry {board.get('data_logical_bytes')} != selected {expected_data_bytes}")
+        storage = json.loads((device/'profiles/storage.json').read_text())
+        if storage.get('data_logical_bytes') != expected_data_bytes:
+            raise SystemExit(f"storage profile {storage.get('data_logical_bytes')} != selected {expected_data_bytes}")
+        profile_hash = hashlib.sha256((device/'profiles/storage.json').read_bytes()).hexdigest()
+        if board.get('storage_profile_sha256') != profile_hash:
+            raise SystemExit('board storage_profile_sha256 does not match selected profile')
         ui = ws/'cache/device-identity/d37/DeviceTree.d37ap.raw.im4p'
         if hashlib.sha256(ui.read_bytes()).hexdigest() != '6c219a2ec98063d0ffc2eebeb690ee261a7c2c5ce58408f697ffb245222723ac':
             raise SystemExit('UI identity device tree sha256 mismatch')
-        print('all required inputs present')
+        sys.path.insert(0, str(device / 'scripts'))
+        from prepare_marble_voice import ROUTES
+        for route, (_, size, digest) in ROUTES.items():
+            file = ws / 'cache/marble-voice-local/packs' / (route + '.pack')
+            if file.stat().st_size != size or hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+                raise SystemExit(f'Invalid voice pack: {route}')
+        print(f'all required inputs present; data profile {expected_data_bytes} bytes; storage sha256 {profile_hash}')
         PY
     - name: Build kernel, runtime and development image
       run: |
@@ -1146,7 +1922,7 @@ jobs:
         [[ -f "$ROOT/build/kernel/kernel.fileset.json" ]] && cp "$ROOT/build/kernel/kernel.fileset.json" "$STAGE/build/"
         [[ -f "$ROOT/build/runtime/report.json" ]] && cp "$ROOT/build/runtime/report.json" "$STAGE/build/runtime-report.json"
         [[ -f "$ROOT/build/runtime/air-cache-system.json" ]] && cp "$ROOT/build/runtime/air-cache-system.json" "$STAGE/build/"
-        shasum -a 256 "$STAGE/development/"* > "$STAGE/SHA256SUMS"
+        (cd "$STAGE" && shasum -a 256 development/* > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
         cat "$STAGE/SHA256SUMS"
     - name: Collect build diagnostics
       if: ${{ failure() }}
@@ -1182,3 +1958,4 @@ jobs:
         path: ${{ runner.temp }}/universal-image-export/
         if-no-files-found: warn
         retention-days: 7
+        overwrite: true
