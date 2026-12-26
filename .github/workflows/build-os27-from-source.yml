@@ -14,6 +14,16 @@ on:
         required: false
         type: boolean
         default: false
+      separate_reference:
+        description: Rebuild an isolated LTO comparison kernel instead of using the verified 24B119 seed RELEASE.
+        required: false
+        type: boolean
+        default: false
+      cache_epoch:
+        description: Build cache generation. Change to start fresh, or set off to disable caching.
+        required: false
+        type: string
+        default: '1'
       source_repository:
         description: UniXNU_marble repository
         required: false
@@ -816,68 +826,72 @@ jobs:
         dest.mkdir(parents=True, exist_ok=True)
         files = {
             'make_inputs_sdk.py': (
-        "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"
+        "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"
         ),
         }
         for name, encoded in files.items():
@@ -1116,6 +1130,156 @@ jobs:
         python3 "$DEVICE/scripts/ios27_migration.py" prepare --output "$OUTPUT" 2>&1 | tee "$OUTPUT/prepare.log"
         test -f "$OUTPUT/tree/scripts/build-xnu-4k-baseline.sh"
         test -f "$OUTPUT/tree/scripts/build-fileset-release-reference.py"
+    - id: sdkcache_key
+      name: Identify XNU and board cache
+      run: |
+        set -euo pipefail
+        python3 - <<'PY'
+        import hashlib, os, re, subprocess
+        from pathlib import Path
+        e = os.environ
+        role = e['CACHE_ROLE']
+        parts = [e['CACHE_EPOCH'],e['SOURCE_REPO'],e['CACHE_RECIPE'],e['WS'],e['DEVELOPER_DIR']]
+        def read(*args):
+            return subprocess.check_output(args, text=True).strip()
+        parts += [read('uname','-m'), read('sw_vers','-buildVersion'),read('xcodebuild','-version'),
+                  read('xcrun','--sdk','iphoneos','--show-sdk-version'),read('xcrun','clang','--version'),
+                  read('brew','list','--versions','llvm','lld')]
+        if role == 'sdk':
+            seed = e['LEGACY_COMMIT']
+            if not re.fullmatch('[a-fA-F0-9]{40}',seed):
+                print('::notice::Unpinned seed ref. SDK cache disabled.')
+                raise SystemExit(0)
+            parts += [seed,read('git','-C',e['OS27_SRC'],'rev-parse','HEAD'),e['DEFAULT_KEY']]
+            for path in sorted((Path(e['DEVICE'])/'.cache/firmware/marble').glob('*')):
+                if path.is_file():
+                    parts.extend([path.name,hashlib.sha256(path.read_bytes()).hexdigest()])
+        else:
+            parts += [read('git','-C',e['DEVICE'],'rev-parse','HEAD'),
+                      read('git','-C',Path(e['WS'])/'work/upstream/NativeMetal','rev-parse','HEAD'),
+                      read('brew','list','--versions','glslang','zstd'),
+                      hashlib.sha256((Path(e['DEVICE'])/'patches/mesa/native-metal.patch').read_bytes()).hexdigest()]
+        key = 'marble-v1-'+role+'-'+hashlib.sha256('\0'.join(parts).encode()).hexdigest()
+        print('Exact build cache key',key)
+        with open(e['GITHUB_OUTPUT'],'a') as stream:
+            print('key='+key,file=stream)
+        PY
+      env:
+        CACHE_ROLE: sdk
+        CACHE_RECIPE: b61a483273c4a16dc533a63283e9374abc25701ffa1cfd1a81401f494dd26271
+        SOURCE_REPO: ${{ inputs.source_repository }}
+        CACHE_EPOCH: ${{ inputs.cache_epoch }}
+      if: ${{ success() && inputs.cache_epoch != 'off' }}
+      continue-on-error: true
+    - id: sdkcache_restore
+      name: Restore XNU and board cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+      if: ${{ success() && steps.sdkcache_key.outputs.key != '' }}
+      continue-on-error: true
+      with:
+        path: .marble-cache/sdk
+        key: ${{ steps.sdkcache_key.outputs.key }}
+    - id: sdkcache_unpack
+      name: Validate XNU and board cache
+      run: |
+        set -euo pipefail
+        python3 -u - <<'PY'
+        import hashlib, json, os, subprocess, tempfile
+        from pathlib import Path
+        e = os.environ
+        role = e['CACHE_ROLE']
+        root = Path(e['OUTPUT']) if role == 'sdk' else Path(e['ROOT'])/'inputs'
+        stage = Path(e['WS'])/'.marble-cache'/role
+        archive = stage/'products.tar'
+        manifest = stage/'manifest.json'
+        key = e['BUILD_KEY']
+        if role == 'sdk':
+            paths = ['tree/build','tree/.cache','xnu-work','marble-boot','marble-storage','marble-gpu',
+                     'kernel.native.json','kernel.native.macho','release-command.json','os27/core-build/core.a',
+                     'os27/board-build/kernel.native.macho']
+            paths += ['os27/board-build/lib'+name+'.a' for name in
+                      ('MarbleBoot','MarbleStorage','MarbleGpu','ArmCpu','ArmDTPlatform')]
+            required = ['tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837/'+name for name in
+                        ('.LDFLAGS','mach.release.bcm2837.unstripped.noctf','ltolink.filelist')]
+            required += paths[6:]+['marble-boot/obj/MarbleCpu.command.json']
+        else:
+            paths = ['mesa-source','mesa-build','mesa-build.cross','nm_air_precompile']
+            import ast
+            module = ast.parse((Path(e['DEVICE'])/'scripts/marble_native_metal.py').read_text())
+            libs = next(ast.literal_eval(s.value) for s in module.body if isinstance(s,ast.Assign)
+                        and any(isinstance(t,ast.Name) and t.id=='MESA_LIBS' for t in s.targets))
+            required = ['mesa-source/meson.build','nm_air_precompile','mesa-build.cross']+['mesa-build/'+s for s in libs]
+
+        def sha(path):
+            with path.open('rb') as data:
+                return hashlib.file_digest(data,'sha256').hexdigest()
+
+        def check(folder):
+            for name in required:
+                path = folder/name
+                if not path.is_file() or not path.stat().st_size:
+                    raise ValueError('Missing cache product '+name)
+            if role == 'sdk':
+                seed = json.loads((folder/'kernel.native.json').read_text())
+                work = folder/'xnu-work'/seed['patches']['identity'][:16]
+                if not (work/'bsd/kern/ubc_subr.c').is_file() or sha(folder/'kernel.native.macho') != seed['sha256']:
+                    raise ValueError('Invalid kernel checkpoint')
+            elif not os.access(folder/'nm_air_precompile',os.X_OK):
+                raise ValueError('Missing executable Mesa host compiler')
+
+        if e['CACHE_MODE'] == 'pack':
+            check(root)
+            stage.mkdir(parents=True,exist_ok=True)
+            if role == 'sdk' and (root/'board-release.exports').is_file():
+                # The kernel link record may name this file outside tree/build.
+                paths.append('board-release.exports')
+            subprocess.run(['tar','-cf',archive,'--exclude=.git','--exclude=__pycache__','--exclude=*.log',
+                            '-C',root,*paths],env=dict(os.environ,COPYFILE_DISABLE='1'),check=True)
+            meta = {'key':key,'bytes':archive.stat().st_size,'sha256':sha(archive)}
+            manifest.write_text(json.dumps(meta)+'\n')
+            print('Prepared checkpoint',meta)
+            with open(e['GITHUB_OUTPUT'],'a') as stream:
+                print('ready=true',file=stream)
+        else:
+            hit = False
+            if key and e['CACHE_MATCH'] == 'true':
+                with tempfile.TemporaryDirectory(dir=root,prefix='.restore-') as tmp:
+                    temp = Path(tmp)
+                    try:
+                        meta = json.loads(manifest.read_text())
+                        if meta != {'key':key,'bytes':archive.stat().st_size,'sha256':sha(archive)}:
+                            raise ValueError('Cache key, length or SHA-256 differs')
+                        subprocess.run(['tar','-xf',archive,'-C',temp],check=True)
+                        check(temp)
+                    except (OSError,ValueError,KeyError,TypeError,subprocess.CalledProcessError) as error:
+                        print('::warning::Rejected cache. Rebuilding from source.',error)
+                    else:
+                        if role == 'sdk' and (temp/'board-release.exports').is_file():
+                            paths.append('board-release.exports')
+                        # Preparation creates tree/build and tree/.cache. Preserve them
+                        # until the full archive has been extracted and verified.
+                        for name in paths:
+                            target = root/name
+                            if target.exists() or target.is_symlink():
+                                if name not in ('tree/build','tree/.cache') or target.is_symlink():
+                                    raise SystemExit(f'Unexpected pre-existing build output {target}')
+                                target.rename(temp/('before-'+target.name))
+                            target.parent.mkdir(parents=True,exist_ok=True)
+                            (temp/name).rename(target)
+                        hit = True
+            label = 'HIT' if hit else ('MISS' if key else 'OFF')
+            print('Build cache',role,label)
+            with open(e['GITHUB_OUTPUT'],'a') as stream:
+                print('hit='+str(hit).lower(),file=stream)
+            with open(e['GITHUB_STEP_SUMMARY'],'a') as stream:
+                print(f'- {role} cache **{label}**',file=stream)
+            archive.unlink(missing_ok=True)
+        PY
+      env:
+        CACHE_ROLE: sdk
+        BUILD_KEY: ${{ steps.sdkcache_key.outputs.key }}
+        CACHE_MODE: unpack
+        CACHE_MATCH: ${{ steps.sdkcache_restore.outputs.cache-hit }}
     - name: Build WCN6855 Wi-Fi kernel objects
       env:
         UNIXNU_XNU_ARCH: arm64e
@@ -1134,6 +1298,7 @@ jobs:
         fi
         test -s "$WIFI/objects/build-report.json"
         ls "$WIFI/objects"/*.o | wc -l
+      if: ${{ success() && steps.sdkcache_unpack.outputs.hit != 'true' }}
     - name: Build legacy 24B119 seed kernel and compile records
       env:
         GITHUB_TOKEN: ${{ github.token }}
@@ -1160,6 +1325,7 @@ jobs:
         fi
         test -f "$OUTPUT/kernel.native.macho"
         test -f "$RELEASE_OBJ/ltolink.filelist"
+      if: ${{ success() && steps.sdkcache_unpack.outputs.hit != 'true' }}
     - name: Normalize xnu patch identity and verify os27 inputs
       run: |
         set -euo pipefail
@@ -1176,7 +1342,9 @@ jobs:
         relative = Path('records/ios27-24B119/applied-patches.json')
         native = out/'kernel.native.json'
         records = []
-        if (device/relative).is_file():
+        # A fresh seed checkout includes its author's old record. On a cache hit
+        # the current record comes from the validated kernel report and XNU stamp.
+        if os.environ.get('RESTORED_SEED') != 'true' and (device/relative).is_file():
             records.append((device/relative, json.loads((device/relative).read_text())))
         if native.is_file():
             kernel = json.loads(native.read_text())
@@ -1263,6 +1431,8 @@ jobs:
         if missing:
             raise SystemExit(f'Missing {len(missing)} required os27 inputs. See os27-inputs.txt')
         PY
+      env:
+        RESTORED_SEED: ${{ steps.sdkcache_unpack.outputs.hit }}
     - name: Swap in os27 tree (ios27/source and ios27/sources bridges)
       run: |
         set -euo pipefail
@@ -1328,6 +1498,7 @@ jobs:
                 raise SystemExit('Failed to obtain the pinned QcomIris source: ' + name)
         subprocess.run([sys.executable,root/'tools/fetch-sources.py','--offline'],check=True)
         PY
+      if: ${{ success() && steps.sdkcache_unpack.outputs.hit != 'true' }}
     - name: Fetch QcomIris sources and build os27 board/core/GPU kernel
       run: |
         set -euo pipefail
@@ -1365,16 +1536,205 @@ jobs:
           test -s "$file" || { echo "::error::Missing board output $file" >&2; exit 1; }
         done
         shasum -a 256 "$BOARD/kernel.native.macho"
-    - name: Build fileset release reference (no prelink)
+      if: ${{ success() && steps.sdkcache_unpack.outputs.hit != 'true' }}
+    - id: sdkcache_pack
+      name: Prepare XNU and board cache
       run: |
         set -euo pipefail
+        python3 -u - <<'PY'
+        import hashlib, json, os, subprocess, tempfile
+        from pathlib import Path
+        e = os.environ
+        role = e['CACHE_ROLE']
+        root = Path(e['OUTPUT']) if role == 'sdk' else Path(e['ROOT'])/'inputs'
+        stage = Path(e['WS'])/'.marble-cache'/role
+        archive = stage/'products.tar'
+        manifest = stage/'manifest.json'
+        key = e['BUILD_KEY']
+        if role == 'sdk':
+            paths = ['tree/build','tree/.cache','xnu-work','marble-boot','marble-storage','marble-gpu',
+                     'kernel.native.json','kernel.native.macho','release-command.json','os27/core-build/core.a',
+                     'os27/board-build/kernel.native.macho']
+            paths += ['os27/board-build/lib'+name+'.a' for name in
+                      ('MarbleBoot','MarbleStorage','MarbleGpu','ArmCpu','ArmDTPlatform')]
+            required = ['tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837/'+name for name in
+                        ('.LDFLAGS','mach.release.bcm2837.unstripped.noctf','ltolink.filelist')]
+            required += paths[6:]+['marble-boot/obj/MarbleCpu.command.json']
+        else:
+            paths = ['mesa-source','mesa-build','mesa-build.cross','nm_air_precompile']
+            import ast
+            module = ast.parse((Path(e['DEVICE'])/'scripts/marble_native_metal.py').read_text())
+            libs = next(ast.literal_eval(s.value) for s in module.body if isinstance(s,ast.Assign)
+                        and any(isinstance(t,ast.Name) and t.id=='MESA_LIBS' for t in s.targets))
+            required = ['mesa-source/meson.build','nm_air_precompile','mesa-build.cross']+['mesa-build/'+s for s in libs]
+
+        def sha(path):
+            with path.open('rb') as data:
+                return hashlib.file_digest(data,'sha256').hexdigest()
+
+        def check(folder):
+            for name in required:
+                path = folder/name
+                if not path.is_file() or not path.stat().st_size:
+                    raise ValueError('Missing cache product '+name)
+            if role == 'sdk':
+                seed = json.loads((folder/'kernel.native.json').read_text())
+                work = folder/'xnu-work'/seed['patches']['identity'][:16]
+                if not (work/'bsd/kern/ubc_subr.c').is_file() or sha(folder/'kernel.native.macho') != seed['sha256']:
+                    raise ValueError('Invalid kernel checkpoint')
+            elif not os.access(folder/'nm_air_precompile',os.X_OK):
+                raise ValueError('Missing executable Mesa host compiler')
+
+        if e['CACHE_MODE'] == 'pack':
+            check(root)
+            stage.mkdir(parents=True,exist_ok=True)
+            if role == 'sdk' and (root/'board-release.exports').is_file():
+                # The kernel link record may name this file outside tree/build.
+                paths.append('board-release.exports')
+            subprocess.run(['tar','-cf',archive,'--exclude=.git','--exclude=__pycache__','--exclude=*.log',
+                            '-C',root,*paths],env=dict(os.environ,COPYFILE_DISABLE='1'),check=True)
+            meta = {'key':key,'bytes':archive.stat().st_size,'sha256':sha(archive)}
+            manifest.write_text(json.dumps(meta)+'\n')
+            print('Prepared checkpoint',meta)
+            with open(e['GITHUB_OUTPUT'],'a') as stream:
+                print('ready=true',file=stream)
+        else:
+            hit = False
+            if key and e['CACHE_MATCH'] == 'true':
+                with tempfile.TemporaryDirectory(dir=root,prefix='.restore-') as tmp:
+                    temp = Path(tmp)
+                    try:
+                        meta = json.loads(manifest.read_text())
+                        if meta != {'key':key,'bytes':archive.stat().st_size,'sha256':sha(archive)}:
+                            raise ValueError('Cache key, length or SHA-256 differs')
+                        subprocess.run(['tar','-xf',archive,'-C',temp],check=True)
+                        check(temp)
+                    except (OSError,ValueError,KeyError,TypeError,subprocess.CalledProcessError) as error:
+                        print('::warning::Rejected cache. Rebuilding from source.',error)
+                    else:
+                        if role == 'sdk' and (temp/'board-release.exports').is_file():
+                            paths.append('board-release.exports')
+                        # Preparation creates tree/build and tree/.cache. Preserve them
+                        # until the full archive has been extracted and verified.
+                        for name in paths:
+                            target = root/name
+                            if target.exists() or target.is_symlink():
+                                if name not in ('tree/build','tree/.cache') or target.is_symlink():
+                                    raise SystemExit(f'Unexpected pre-existing build output {target}')
+                                target.rename(temp/('before-'+target.name))
+                            target.parent.mkdir(parents=True,exist_ok=True)
+                            (temp/name).rename(target)
+                        hit = True
+            label = 'HIT' if hit else ('MISS' if key else 'OFF')
+            print('Build cache',role,label)
+            with open(e['GITHUB_OUTPUT'],'a') as stream:
+                print('hit='+str(hit).lower(),file=stream)
+            with open(e['GITHUB_STEP_SUMMARY'],'a') as stream:
+                print(f'- {role} cache **{label}**',file=stream)
+            archive.unlink(missing_ok=True)
+        PY
+      env:
+        CACHE_ROLE: sdk
+        BUILD_KEY: ${{ steps.sdkcache_key.outputs.key }}
+        CACHE_MODE: pack
+      if: |-
+        ${{ success() && steps.sdkcache_key.outputs.key != '' && steps.sdkcache_unpack.outputs.hit != 'true' && steps.sdkcache_restore.outputs.cache-hit != 'true' }}
+      continue-on-error: true
+    - id: sdkcache_save
+      name: Save XNU and board cache
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+      if: ${{ success() && steps.sdkcache_pack.outputs.ready == 'true' }}
+      continue-on-error: true
+      with:
+        path: .marble-cache/sdk
+        key: ${{ steps.sdkcache_key.outputs.key }}
+    - id: sdkcache_cleanup
+      name: Free local XNU and board cache
+      run: |
+        set -euo pipefail
+        rm -f "$WS/.marble-cache/sdk/products.tar"
+    - name: Build fileset release reference (no prelink)
+      env:
+        SEPARATE_REFERENCE: ${{ inputs.separate_reference }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$OUTPUT/logs"
         cd "$DEVICE"
-        REF="$OUTPUT/tree/build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf"
-        rm -f "$REF"
-        python3 "$OUTPUT/tree/scripts/build-fileset-release-reference.py" --tree "$OUTPUT/tree" --lto \
-          > "$OUTPUT/logs/fileset-reference.log" 2>&1 || { tail -n 160 "$OUTPUT/logs/fileset-reference.log"; exit 1; }
-        test -f "$REF"
-        tail -n 5 "$OUTPUT/logs/fileset-reference.log" || true
+        python3 -u - 2>&1 <<'PY' | tee "$OUTPUT/logs/fileset-reference.log"
+        from pathlib import Path
+        import hashlib, json, os, shutil, struct, subprocess, sys, tempfile, tomllib
+        out = Path(os.environ['OUTPUT'])
+        tree = out/'tree'
+        xnu = tree/'build/xnu'
+        base = xnu/'ios-release-obj/RELEASE_ARM64_BCM2837'
+        ref = xnu/'fileset-reference/mach.release.bcm2837.unstripped.noctf'
+        ref.parent.mkdir(parents=True, exist_ok=True)
+        profile = tomllib.loads(Path('profiles/os/ios-27.2-24B119/profile.toml').read_text())['os']
+        seed = json.loads((out/'kernel.native.json').read_text())
+        if (seed['target'] != 'ios-27.2-24B119' or profile['ios_version'] != '27.2' or
+                seed['patches']['xnu'] != profile['xnu_revision']):
+            raise SystemExit('Seed kernel and board XNU profile disagree')
+
+        def digest(path):
+            with path.open('rb') as stream:
+                return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+        sys.path.insert(0, str(Path.cwd()/'ios18/sources/XnuPrelink'))
+        from kc_image import Image
+
+        def inspect(path):
+            raw = path.read_bytes()
+            image = Image(raw)
+            if image.kind != 2 or struct.unpack_from('<I',raw,8)[0] & 0xffffff != 2:
+                raise SystemExit(f'Expected an arm64e executable for fileset matching: {path}')
+            names = {name for group in image.symbols().values() for name in group}
+            starts = len(image.function_starts())
+            fixups = len(image.fixups())
+            if not {'_panic','_start_first_cpu'} <= names or not starts or not fixups:
+                raise SystemExit(f'Incomplete RELEASE symbol, function or fixup data: {path}')
+            return dict(symbols=len(names), functions=starts, fixups=fixups,
+                        sha256=hashlib.sha256(raw).hexdigest())
+
+        if os.environ['SEPARATE_REFERENCE'] == 'true':
+            mode = 'isolated-lto'
+            print('Building isolated RELEASE comparison with the 24B119 profile')
+            env = dict(os.environ, UNIXNU_IOS_VERSION=profile['ios_version'], UNIXNU_XNU_ARCH='arm64e',
+                       UNIXNU_XNU_VERSION=profile['xnu_version'], UNIXNU_XNU_DARWIN=profile['darwin'])
+            run = subprocess.run([sys.executable,'-u',tree/'scripts/build-fileset-release-reference.py',
+                                  '--tree',tree,'--lto'],cwd=tree,env=env)
+            if run.returncode:
+                for log in ref.parent.glob('lto-*/lto-build.log'):
+                    print('Inner RELEASE compiler/linker log', log)
+                    subprocess.run(['tail','-n','140',log])
+                raise SystemExit(run.returncode)
+            info = inspect(ref)
+        else:
+            mode = 'seed-release-lto'
+            raw = base/ref.name
+            command = json.loads((out/'release-command.json').read_text())
+            required = {'KERNEL_CONFIGS=RELEASE','MACHINE_CONFIGS=BCM2837','BUILD_LTO=1',
+                        'ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=arm64e',f'OBJROOT={base.parent}',
+                        'RC_ProjectSourceVersion='+profile['xnu_version'],
+                        'DEPLOYMENT_LINKER_FLAGS=-Wl,-ios_version_min,'+profile['ios_version']}
+            if not required.issubset(command):
+                raise SystemExit('Unexpected RELEASE build arguments: '+str(sorted(required-set(command))))
+            info = inspect(raw)
+            print('Checking the unstripped seed RELEASE against kernel.native.json', raw)
+            with tempfile.TemporaryDirectory(dir=ref.parent) as tmp:
+                stripped = Path(tmp)/'kernel.native.macho'
+                subprocess.run(['xcrun','strip','-S','-o',stripped,raw],check=True)
+                if digest(stripped) != seed['sha256'] or digest(out/'kernel.native.macho') != seed['sha256']:
+                    raise SystemExit('The unstripped RELEASE does not reproduce the recorded seed kernel')
+                staged = Path(tmp)/ref.name
+                shutil.copyfile(raw,staged)
+                if digest(staged) != info['sha256']:
+                    raise SystemExit('Reference copy digest mismatch')
+                staged.replace(ref)
+        info.update(mode=mode, xnu=profile['xnu_revision'], seed_sha256=seed['sha256'],
+                    release_command_sha256=digest(out/'release-command.json'))
+        (ref.parent/'reference-input.json').write_text(json.dumps(info,indent=2)+'\n')
+        print('Verified fileset reference',json.dumps(info))
+        PY
     - name: Map producer output into inputs/sdk and inputs/kernel
       run: |
         set -euo pipefail
@@ -1404,6 +1764,12 @@ jobs:
             tail -n 100 "$log"
           done
         fi
+        for directory in "$OUTPUT/tree/build/xnu/fileset-reference" "$ROOT/inputs/sdk/tree/build/xnu/fileset-reference"; do
+          for report in "$directory"/reference-input.json "$directory"/lto-*/{lto-build.log,lto-command.json,omitted-unavailable-forced-exports.json}; do
+            [[ -f "$report" ]] || continue
+            cp "$report" "$DIAG/"
+          done
+        done
         echo "===== kernel-pass1 tail ====="; tail -n 80 "$OUTPUT/kernel-pass1.log" 2>/dev/null || true
         echo "===== kernel-pass2 tail ====="; tail -n 80 "$OUTPUT/kernel-pass2.log" 2>/dev/null || true
         for family in marble-boot marble-storage marble-gpu; do
@@ -1819,6 +2185,156 @@ jobs:
         rustup toolchain install 1.98.0 --profile minimal --component rust-src
         rustup target add aarch64-apple-ios --toolchain 1.98.0
         rustc +1.98.0 --print sysroot
+    - id: mesacache_key
+      name: Identify Mesa and AIR compiler cache
+      run: |
+        set -euo pipefail
+        python3 - <<'PY'
+        import hashlib, os, re, subprocess
+        from pathlib import Path
+        e = os.environ
+        role = e['CACHE_ROLE']
+        parts = [e['CACHE_EPOCH'],e['SOURCE_REPO'],e['CACHE_RECIPE'],e['WS'],e['DEVELOPER_DIR']]
+        def read(*args):
+            return subprocess.check_output(args, text=True).strip()
+        parts += [read('uname','-m'), read('sw_vers','-buildVersion'),read('xcodebuild','-version'),
+                  read('xcrun','--sdk','iphoneos','--show-sdk-version'),read('xcrun','clang','--version'),
+                  read('brew','list','--versions','llvm','lld')]
+        if role == 'sdk':
+            seed = e['LEGACY_COMMIT']
+            if not re.fullmatch('[a-fA-F0-9]{40}',seed):
+                print('::notice::Unpinned seed ref. SDK cache disabled.')
+                raise SystemExit(0)
+            parts += [seed,read('git','-C',e['OS27_SRC'],'rev-parse','HEAD'),e['DEFAULT_KEY']]
+            for path in sorted((Path(e['DEVICE'])/'.cache/firmware/marble').glob('*')):
+                if path.is_file():
+                    parts.extend([path.name,hashlib.sha256(path.read_bytes()).hexdigest()])
+        else:
+            parts += [read('git','-C',e['DEVICE'],'rev-parse','HEAD'),
+                      read('git','-C',Path(e['WS'])/'work/upstream/NativeMetal','rev-parse','HEAD'),
+                      read('brew','list','--versions','glslang','zstd'),
+                      hashlib.sha256((Path(e['DEVICE'])/'patches/mesa/native-metal.patch').read_bytes()).hexdigest()]
+        key = 'marble-v1-'+role+'-'+hashlib.sha256('\0'.join(parts).encode()).hexdigest()
+        print('Exact build cache key',key)
+        with open(e['GITHUB_OUTPUT'],'a') as stream:
+            print('key='+key,file=stream)
+        PY
+      env:
+        CACHE_ROLE: mesa
+        CACHE_RECIPE: 0e48fbb88c4e153e8dab2b429456b49bc6a07cd2869f0ac7e3559d955103684c
+        SOURCE_REPO: ${{ inputs.source_repository }}
+        CACHE_EPOCH: ${{ inputs.cache_epoch }}
+      if: ${{ success() && inputs.cache_epoch != 'off' }}
+      continue-on-error: true
+    - id: mesacache_restore
+      name: Restore Mesa and AIR compiler cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+      if: ${{ success() && steps.mesacache_key.outputs.key != '' }}
+      continue-on-error: true
+      with:
+        path: .marble-cache/mesa
+        key: ${{ steps.mesacache_key.outputs.key }}
+    - id: mesacache_unpack
+      name: Validate Mesa and AIR compiler cache
+      run: |
+        set -euo pipefail
+        python3 -u - <<'PY'
+        import hashlib, json, os, subprocess, tempfile
+        from pathlib import Path
+        e = os.environ
+        role = e['CACHE_ROLE']
+        root = Path(e['OUTPUT']) if role == 'sdk' else Path(e['ROOT'])/'inputs'
+        stage = Path(e['WS'])/'.marble-cache'/role
+        archive = stage/'products.tar'
+        manifest = stage/'manifest.json'
+        key = e['BUILD_KEY']
+        if role == 'sdk':
+            paths = ['tree/build','tree/.cache','xnu-work','marble-boot','marble-storage','marble-gpu',
+                     'kernel.native.json','kernel.native.macho','release-command.json','os27/core-build/core.a',
+                     'os27/board-build/kernel.native.macho']
+            paths += ['os27/board-build/lib'+name+'.a' for name in
+                      ('MarbleBoot','MarbleStorage','MarbleGpu','ArmCpu','ArmDTPlatform')]
+            required = ['tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837/'+name for name in
+                        ('.LDFLAGS','mach.release.bcm2837.unstripped.noctf','ltolink.filelist')]
+            required += paths[6:]+['marble-boot/obj/MarbleCpu.command.json']
+        else:
+            paths = ['mesa-source','mesa-build','mesa-build.cross','nm_air_precompile']
+            import ast
+            module = ast.parse((Path(e['DEVICE'])/'scripts/marble_native_metal.py').read_text())
+            libs = next(ast.literal_eval(s.value) for s in module.body if isinstance(s,ast.Assign)
+                        and any(isinstance(t,ast.Name) and t.id=='MESA_LIBS' for t in s.targets))
+            required = ['mesa-source/meson.build','nm_air_precompile','mesa-build.cross']+['mesa-build/'+s for s in libs]
+
+        def sha(path):
+            with path.open('rb') as data:
+                return hashlib.file_digest(data,'sha256').hexdigest()
+
+        def check(folder):
+            for name in required:
+                path = folder/name
+                if not path.is_file() or not path.stat().st_size:
+                    raise ValueError('Missing cache product '+name)
+            if role == 'sdk':
+                seed = json.loads((folder/'kernel.native.json').read_text())
+                work = folder/'xnu-work'/seed['patches']['identity'][:16]
+                if not (work/'bsd/kern/ubc_subr.c').is_file() or sha(folder/'kernel.native.macho') != seed['sha256']:
+                    raise ValueError('Invalid kernel checkpoint')
+            elif not os.access(folder/'nm_air_precompile',os.X_OK):
+                raise ValueError('Missing executable Mesa host compiler')
+
+        if e['CACHE_MODE'] == 'pack':
+            check(root)
+            stage.mkdir(parents=True,exist_ok=True)
+            if role == 'sdk' and (root/'board-release.exports').is_file():
+                # The kernel link record may name this file outside tree/build.
+                paths.append('board-release.exports')
+            subprocess.run(['tar','-cf',archive,'--exclude=.git','--exclude=__pycache__','--exclude=*.log',
+                            '-C',root,*paths],env=dict(os.environ,COPYFILE_DISABLE='1'),check=True)
+            meta = {'key':key,'bytes':archive.stat().st_size,'sha256':sha(archive)}
+            manifest.write_text(json.dumps(meta)+'\n')
+            print('Prepared checkpoint',meta)
+            with open(e['GITHUB_OUTPUT'],'a') as stream:
+                print('ready=true',file=stream)
+        else:
+            hit = False
+            if key and e['CACHE_MATCH'] == 'true':
+                with tempfile.TemporaryDirectory(dir=root,prefix='.restore-') as tmp:
+                    temp = Path(tmp)
+                    try:
+                        meta = json.loads(manifest.read_text())
+                        if meta != {'key':key,'bytes':archive.stat().st_size,'sha256':sha(archive)}:
+                            raise ValueError('Cache key, length or SHA-256 differs')
+                        subprocess.run(['tar','-xf',archive,'-C',temp],check=True)
+                        check(temp)
+                    except (OSError,ValueError,KeyError,TypeError,subprocess.CalledProcessError) as error:
+                        print('::warning::Rejected cache. Rebuilding from source.',error)
+                    else:
+                        if role == 'sdk' and (temp/'board-release.exports').is_file():
+                            paths.append('board-release.exports')
+                        # Preparation creates tree/build and tree/.cache. Preserve them
+                        # until the full archive has been extracted and verified.
+                        for name in paths:
+                            target = root/name
+                            if target.exists() or target.is_symlink():
+                                if name not in ('tree/build','tree/.cache') or target.is_symlink():
+                                    raise SystemExit(f'Unexpected pre-existing build output {target}')
+                                target.rename(temp/('before-'+target.name))
+                            target.parent.mkdir(parents=True,exist_ok=True)
+                            (temp/name).rename(target)
+                        hit = True
+            label = 'HIT' if hit else ('MISS' if key else 'OFF')
+            print('Build cache',role,label)
+            with open(e['GITHUB_OUTPUT'],'a') as stream:
+                print('hit='+str(hit).lower(),file=stream)
+            with open(e['GITHUB_STEP_SUMMARY'],'a') as stream:
+                print(f'- {role} cache **{label}**',file=stream)
+            archive.unlink(missing_ok=True)
+        PY
+      env:
+        CACHE_ROLE: mesa
+        BUILD_KEY: ${{ steps.mesacache_key.outputs.key }}
+        CACHE_MODE: unpack
+        CACHE_MATCH: ${{ steps.mesacache_restore.outputs.cache-hit }}
     - name: Fetch pinned Mesa and check NativeMetal patch
       run: |
         set -euo pipefail
@@ -1868,6 +2384,7 @@ jobs:
         else:
             raise SystemExit('No public mirror could fetch the pinned Mesa commit. See mesa-fetch.log.')
         PY
+      if: ${{ success() && steps.mesacache_unpack.outputs.hit != 'true' }}
     - name: Build Mesa iOS cross static libraries
       run: |
         set -euo pipefail
@@ -1890,6 +2407,7 @@ jobs:
         git -C "$ROOT/inputs/mesa-source" diff --full-index HEAD | cmp - "$DEVICE/patches/mesa/native-metal.patch"
         test -s "$ROOT/inputs/mesa-build.cross"
         echo "mesa cross libraries ready"
+      if: ${{ success() && steps.mesacache_unpack.outputs.hit != 'true' }}
     - name: Build host Mesa and nm_air_precompile
       run: |
         set -euo pipefail
@@ -1956,6 +2474,123 @@ jobs:
         print('smoke stats:', stats)
         assert stats.get('cache_stores'), 'QuartzCore metallib produced no cached shaders'
         PY
+      if: ${{ success() && steps.mesacache_unpack.outputs.hit != 'true' }}
+    - id: mesacache_pack
+      name: Prepare Mesa and AIR compiler cache
+      run: |
+        set -euo pipefail
+        python3 -u - <<'PY'
+        import hashlib, json, os, subprocess, tempfile
+        from pathlib import Path
+        e = os.environ
+        role = e['CACHE_ROLE']
+        root = Path(e['OUTPUT']) if role == 'sdk' else Path(e['ROOT'])/'inputs'
+        stage = Path(e['WS'])/'.marble-cache'/role
+        archive = stage/'products.tar'
+        manifest = stage/'manifest.json'
+        key = e['BUILD_KEY']
+        if role == 'sdk':
+            paths = ['tree/build','tree/.cache','xnu-work','marble-boot','marble-storage','marble-gpu',
+                     'kernel.native.json','kernel.native.macho','release-command.json','os27/core-build/core.a',
+                     'os27/board-build/kernel.native.macho']
+            paths += ['os27/board-build/lib'+name+'.a' for name in
+                      ('MarbleBoot','MarbleStorage','MarbleGpu','ArmCpu','ArmDTPlatform')]
+            required = ['tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837/'+name for name in
+                        ('.LDFLAGS','mach.release.bcm2837.unstripped.noctf','ltolink.filelist')]
+            required += paths[6:]+['marble-boot/obj/MarbleCpu.command.json']
+        else:
+            paths = ['mesa-source','mesa-build','mesa-build.cross','nm_air_precompile']
+            import ast
+            module = ast.parse((Path(e['DEVICE'])/'scripts/marble_native_metal.py').read_text())
+            libs = next(ast.literal_eval(s.value) for s in module.body if isinstance(s,ast.Assign)
+                        and any(isinstance(t,ast.Name) and t.id=='MESA_LIBS' for t in s.targets))
+            required = ['mesa-source/meson.build','nm_air_precompile','mesa-build.cross']+['mesa-build/'+s for s in libs]
+
+        def sha(path):
+            with path.open('rb') as data:
+                return hashlib.file_digest(data,'sha256').hexdigest()
+
+        def check(folder):
+            for name in required:
+                path = folder/name
+                if not path.is_file() or not path.stat().st_size:
+                    raise ValueError('Missing cache product '+name)
+            if role == 'sdk':
+                seed = json.loads((folder/'kernel.native.json').read_text())
+                work = folder/'xnu-work'/seed['patches']['identity'][:16]
+                if not (work/'bsd/kern/ubc_subr.c').is_file() or sha(folder/'kernel.native.macho') != seed['sha256']:
+                    raise ValueError('Invalid kernel checkpoint')
+            elif not os.access(folder/'nm_air_precompile',os.X_OK):
+                raise ValueError('Missing executable Mesa host compiler')
+
+        if e['CACHE_MODE'] == 'pack':
+            check(root)
+            stage.mkdir(parents=True,exist_ok=True)
+            if role == 'sdk' and (root/'board-release.exports').is_file():
+                # The kernel link record may name this file outside tree/build.
+                paths.append('board-release.exports')
+            subprocess.run(['tar','-cf',archive,'--exclude=.git','--exclude=__pycache__','--exclude=*.log',
+                            '-C',root,*paths],env=dict(os.environ,COPYFILE_DISABLE='1'),check=True)
+            meta = {'key':key,'bytes':archive.stat().st_size,'sha256':sha(archive)}
+            manifest.write_text(json.dumps(meta)+'\n')
+            print('Prepared checkpoint',meta)
+            with open(e['GITHUB_OUTPUT'],'a') as stream:
+                print('ready=true',file=stream)
+        else:
+            hit = False
+            if key and e['CACHE_MATCH'] == 'true':
+                with tempfile.TemporaryDirectory(dir=root,prefix='.restore-') as tmp:
+                    temp = Path(tmp)
+                    try:
+                        meta = json.loads(manifest.read_text())
+                        if meta != {'key':key,'bytes':archive.stat().st_size,'sha256':sha(archive)}:
+                            raise ValueError('Cache key, length or SHA-256 differs')
+                        subprocess.run(['tar','-xf',archive,'-C',temp],check=True)
+                        check(temp)
+                    except (OSError,ValueError,KeyError,TypeError,subprocess.CalledProcessError) as error:
+                        print('::warning::Rejected cache. Rebuilding from source.',error)
+                    else:
+                        if role == 'sdk' and (temp/'board-release.exports').is_file():
+                            paths.append('board-release.exports')
+                        # Preparation creates tree/build and tree/.cache. Preserve them
+                        # until the full archive has been extracted and verified.
+                        for name in paths:
+                            target = root/name
+                            if target.exists() or target.is_symlink():
+                                if name not in ('tree/build','tree/.cache') or target.is_symlink():
+                                    raise SystemExit(f'Unexpected pre-existing build output {target}')
+                                target.rename(temp/('before-'+target.name))
+                            target.parent.mkdir(parents=True,exist_ok=True)
+                            (temp/name).rename(target)
+                        hit = True
+            label = 'HIT' if hit else ('MISS' if key else 'OFF')
+            print('Build cache',role,label)
+            with open(e['GITHUB_OUTPUT'],'a') as stream:
+                print('hit='+str(hit).lower(),file=stream)
+            with open(e['GITHUB_STEP_SUMMARY'],'a') as stream:
+                print(f'- {role} cache **{label}**',file=stream)
+            archive.unlink(missing_ok=True)
+        PY
+      env:
+        CACHE_ROLE: mesa
+        BUILD_KEY: ${{ steps.mesacache_key.outputs.key }}
+        CACHE_MODE: pack
+      if: |-
+        ${{ success() && steps.mesacache_key.outputs.key != '' && steps.mesacache_unpack.outputs.hit != 'true' && steps.mesacache_restore.outputs.cache-hit != 'true' }}
+      continue-on-error: true
+    - id: mesacache_save
+      name: Save Mesa and AIR compiler cache
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+      if: ${{ success() && steps.mesacache_pack.outputs.ready == 'true' }}
+      continue-on-error: true
+      with:
+        path: .marble-cache/mesa
+        key: ${{ steps.mesacache_key.outputs.key }}
+    - id: mesacache_cleanup
+      name: Free local Mesa and AIR compiler cache
+      run: |
+        set -euo pipefail
+        rm -f "$WS/.marble-cache/mesa/products.tar"
     - name: Adapt first runtime build to board-services-v1
       run: |
         set -euo pipefail
@@ -2438,6 +3073,36 @@ jobs:
         cd "$DEVICE/scripts"
         python3 -u -c 'from build_device import kernel_build; kernel_build()' > "$ROOT/build/build.log" 2>&1 || {
           tail -n 180 "$ROOT/build/build.log"; exit 1; }
+        python3 - <<'PY'
+        from pathlib import Path
+        import hashlib, json, os
+        root = Path(os.environ['ROOT'])
+        work = root/'build/kernel'
+        refdir = root/'inputs/sdk/tree/build/xnu/fileset-reference'
+        ref = refdir/'mach.release.bcm2837.unstripped.noctf'
+        info = json.loads((refdir/'reference-input.json').read_text())
+        report = json.loads((work/'kernel.fileset.json').read_text())
+        records = json.loads((work/'prelink/records/prelink-mapping.json').read_text())
+        def sha(path):
+            with path.open('rb') as stream:
+                return hashlib.file_digest(stream,'sha256').hexdigest()
+        for name,path in [('reference',ref), ('native',work/'kernel.native.macho'),
+                          ('kernelcache',root/'inputs/sdk/kernelcache.decompressed')]:
+            field = name+'_sha256'
+            actual = sha(path)
+            if records['inputs'][field] != actual:
+                raise SystemExit(f'Prelink used a different {name}')
+            if name == 'reference':
+                if info['sha256'] != actual or report.get(field) not in (None,actual):
+                    raise SystemExit('Fileset reference provenance changed')
+            elif report['inputs'][field] != actual:
+                raise SystemExit(f'Fileset input mismatch: {name}')
+        if (not report.get('mapping_complete') or not report.get('candidate_written') or
+                report.get('missing') or report.get('stubbed') or report.get('deferred_sites') or
+                report.get('allow_missing') or report.get('candidate_sha256') != sha(work/'kernel.fileset.macho')):
+            raise SystemExit('Refusing to export an incomplete or changed prelinked kernel')
+        print('Verified prelink inputs, reference and complete mapping',info['mode'])
+        PY
         STAGE="$RUNNER_TEMP/kernel-export"
         mkdir -p "$STAGE"
         cp "$ROOT/build/kernel/kernel.release.macho" "$STAGE/kernel.macho"
@@ -2617,6 +3282,10 @@ jobs:
             echo "===== $log ====="; tail -n 40 "$log" || true
           done
         fi
+        for report in "$ROOT/build/kernel/prelink/records/prelink-mapping.json" "$ROOT/build/kernel/kernel.fileset.json" \
+            "$ROOT/inputs/sdk/tree/build/xnu/fileset-reference/reference-input.json"; do
+          [[ ! -f "$report" ]] || cp "$report" "$DIAG/"
+        done
         [[ -f "$ROOT/build/runtime/report.json" ]] && cp "$ROOT/build/runtime/report.json" "$DIAG/" || true
         [[ -f "$ROOT/build/runtime/air-cache-system.json" ]] && cp "$ROOT/build/runtime/air-cache-system.json" "$DIAG/" || true
         [[ -f "$ROOT/build/firmware-platform.log" ]] && cp "$ROOT/build/firmware-platform.log" "$DIAG/" || true
