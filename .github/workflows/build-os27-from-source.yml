@@ -1163,80 +1163,106 @@ jobs:
     - name: Normalize xnu patch identity and verify os27 inputs
       run: |
         set -euo pipefail
-        RECORDS="$OUTPUT/records/ios27-24B119/applied-patches.json"
-        test -f "$RECORDS"
-        CI_KEY="$(python3 - "$RECORDS" <<'PY'
-        import hashlib, json, sys
-        record = json.load(open(sys.argv[1]))
-        identity = hashlib.sha256(json.dumps({'xnu': record['xnu'], 'patches': record['patches']},
-                                             sort_keys=True).encode()).hexdigest()
-        print(identity[:16])
+        mkdir -p "$OUTPUT/logs"
+        python3 -u - 2>&1 <<'PY' | tee "$OUTPUT/logs/normalize-xnu.log" "$OUTPUT/os27-inputs.txt"
+        import hashlib, json, os, re
+        from pathlib import Path
+
+        out = Path(os.environ['OUTPUT']).resolve()
+        device = Path(os.environ['DEVICE'])
+        default = os.environ['DEFAULT_KEY']
+        if not re.fullmatch('[0-9a-f]{16}', default):
+            raise SystemExit('Invalid default XNU key')
+        relative = Path('records/ios27-24B119/applied-patches.json')
+        native = out/'kernel.native.json'
+        records = []
+        if (device/relative).is_file():
+            records.append((device/relative, json.loads((device/relative).read_text())))
+        if native.is_file():
+            kernel = json.loads(native.read_text())
+            if 'patches' in kernel:
+                records.append((str(native) + '#patches', kernel['patches']))
+        if not records and (out/relative).is_file():
+            records.append((out/relative, json.loads((out/relative).read_text())))
+        if not records:
+            raise SystemExit(f'Missing XNU patch record. Checked {device/relative}, {native}#patches and {out/relative}')
+
+        signature = None
+        for path, record in records:
+            print('Checking', path)
+            if not isinstance(record, dict) or not isinstance(record.get('patches'), list) or not record['patches']:
+                raise SystemExit(f'Invalid XNU patch list in {path}')
+            current = {field: record[field] for field in ('xnu', 'patches')}
+            digest = hashlib.sha256(json.dumps(current, sort_keys=True).encode()).hexdigest()
+            if record.get('identity', digest) != digest:
+                raise SystemExit(f'XNU patch identity mismatch in {path}: expected {digest}')
+            if signature is not None and signature != current:
+                raise SystemExit(f'XNU patch records disagree at {path}')
+            signature = current
+        key = digest[:16]
+        print('XNU', signature['xnu'], 'patches', len(signature['patches']), 'identity', digest)
+
+        # The normal .cache/xnu-work link targets the source directly. Some legacy
+        # trees instead keep the keyed subdirectory there. Never replace a real tree.
+        parent = out/'xnu-work'
+        cache = out/'tree/.cache/xnu-work'
+        trees = {p.resolve() for p in (parent/key, cache/key) if p.is_dir()}
+        if len(trees) != 1:
+            raise SystemExit(f'Expected one XNU tree for {key} under {parent} or {cache}, found {trees}')
+        work = trees.pop()
+        if work.name != key or work.parent not in (parent, cache):
+            raise SystemExit(f'Unexpected XNU work directory: {work}')
+        for path, record in records:
+            if record.get('work') and Path(record['work']).resolve() != work:
+                raise SystemExit(f'{path} points to a different XNU tree: {record["work"]}')
+        stamp = work/'.marble-applied.json'
+        if stamp.is_file() and json.loads(stamp.read_text()) != signature:
+            raise SystemExit(f'XNU source stamp disagrees with patch record: {stamp}')
+        if cache.is_symlink() and cache.resolve() != work:
+            raise SystemExit(f'Unexpected XNU cache link: {cache} -> {cache.resolve()}')
+        parent.mkdir(exist_ok=True)
+        for name in dict.fromkeys((key, default)):
+            link = parent/name
+            if link.exists() or link.is_symlink():
+                if link.resolve() != work:
+                    raise SystemExit(f'Conflicting XNU alias: {link} -> {link.resolve()}')
+            else:
+                link.symlink_to(os.path.relpath(work, parent), target_is_directory=True)
+        identity = f'ci_key={key}\ndefault_key={default}\nxnu_work={parent/default}\n'
+        (out/'os27-identity.txt').write_text(identity)
+        print(identity, end='')
+
+        release = out/'tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837'
+        link = release/'mach.release.bcm2837.link'
+        required = [work/'bsd/kern/ubc_subr.c', work/'osfmk/arm64/cpu.c',
+                    release/'ltolink.filelist', release/'nonlto.o', release/'nonlto.o.json', release/'.LDFLAGS',
+                    link/'mach.release.bcm2837.a', link/'mach.release.bcm2837.linkarchives',
+                    out/'marble-storage/generated/IOBlockStorageDevice.cpp']
+        for family, stems in [('marble-boot', ('MarbleCpu', 'MarbleMetal', 'MarbleDisplay')),
+                              ('marble-storage', ('MarbleRootDisk', 'MarbleUfs', 'IOBlockStorageDevice'))]:
+            required.extend(out/family/'obj'/(stem+'.command.json') for stem in stems)
+        for family in ('marble-boot', 'marble-gpu'):
+            folder = out/family
+            required.append(folder/'obj/firmware.o')
+            # build_ios27_board.bindings reads both bindings at the family root.
+            for name in ('original-bindings-code.o', 'original-bindings-data.o'):
+                obj = folder/name
+                if not obj.exists() and not obj.is_symlink() and (folder/'obj'/name).is_file():
+                    obj.symlink_to(Path('obj')/name)
+                required.append(obj)
+        for family in ('marble-boot', 'marble-storage', 'marble-gpu'):
+            folder = out/family/'obj'
+            print(family, len(list(folder.glob('*.command.json'))), 'compile records')
+        missing = []
+        for path in required:
+            if not path.is_file():
+                missing.append(path)
+                print('MISSING', path)
+            else:
+                print('OK', path)
+        if missing:
+            raise SystemExit(f'Missing {len(missing)} required os27 inputs. See os27-inputs.txt')
         PY
-        )"
-        echo "CI xnu patch identity: $CI_KEY"
-        XNU_WORK="$OUTPUT/xnu-work"
-        if [[ ! -d "$XNU_WORK/$CI_KEY" ]]; then
-          XNU_WORK="$OUTPUT/tree/.cache/xnu-work"
-        fi
-        test -d "$XNU_WORK/$CI_KEY"
-        if [[ "$CI_KEY" != "$DEFAULT_KEY" ]]; then
-          ln -sfn "$CI_KEY" "$XNU_WORK/$DEFAULT_KEY"
-        fi
-        test -f "$XNU_WORK/$DEFAULT_KEY/bsd/kern/ubc_subr.c"
-        RELEASE_OBJ="$OUTPUT/tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837"
-        {
-          echo "ci_key=$CI_KEY"
-          echo "default_key=$DEFAULT_KEY"
-          echo "xnu_work=$XNU_WORK/$DEFAULT_KEY"
-        } > "$OUTPUT/os27-identity.txt"
-        cat "$OUTPUT/os27-identity.txt"
-        REQUIRED=(
-          "$XNU_WORK/$DEFAULT_KEY/bsd/kern/ubc_subr.c"
-          "$XNU_WORK/$DEFAULT_KEY/osfmk/arm64/cpu.c"
-          "$RELEASE_OBJ/ltolink.filelist"
-          "$RELEASE_OBJ/nonlto.o"
-          "$RELEASE_OBJ/.LDFLAGS"
-          "$OUTPUT/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/osfmk/DEVELOPMENT/startup.o.json"
-          "$OUTPUT/marble-boot/obj/MarbleCpu.command.json"
-          "$OUTPUT/marble-boot/obj/firmware.o"
-          "$OUTPUT/marble-boot/obj/original-bindings-code.o"
-          "$OUTPUT/marble-storage/generated/IOBlockStorageDevice.cpp"
-        )
-        SOFT=(
-          "$RELEASE_OBJ/justlto.o"
-          "$OUTPUT/marble-boot/obj/original-bindings-data.o"
-          "$OUTPUT/marble-gpu/obj/MarbleMetal.command.json"
-          "$OUTPUT/marble-gpu/obj/firmware.o"
-          "$OUTPUT/marble-gpu/obj/original-bindings-code.o"
-          "$OUTPUT/marble-storage/obj/firmware.o"
-          "$OUTPUT/marble-boot/obj/MarbleMetal.command.json"
-          "$OUTPUT/marble-boot/obj/MarbleDisplay.command.json"
-        )
-        {
-          for f in "${REQUIRED[@]}"; do
-            if [[ -e "$f" ]]; then echo "OK      $f"; else echo "MISSING $f"; fi
-          done
-          for f in "${SOFT[@]}"; do
-            if [[ -e "$f" ]]; then echo "present $f"; else echo "absent  $f"; fi
-          done
-          echo '--- tree/build/xnu layout ---'
-          find "$OUTPUT/tree/build/xnu" -maxdepth 2 -mindepth 1 2>/dev/null | sort | head -40 || true
-          echo '--- release link dir ---'
-          ls -la "$RELEASE_OBJ/mach.release.bcm2837.link" 2>/dev/null | head -20 || true
-          echo '--- marble obj counts ---'
-          for family in marble-boot marble-storage marble-gpu; do
-            echo "$family $(ls "$OUTPUT/$family/obj"/*.command.json 2>/dev/null | wc -l | tr -d ' ') command.json, $(ls "$OUTPUT/$family/obj"/*.o 2>/dev/null | wc -l | tr -d ' ') objects"
-          done
-        } > "$OUTPUT/os27-inputs.txt"
-        cat "$OUTPUT/os27-inputs.txt"
-        missing=0
-        for f in "${REQUIRED[@]}"; do
-          if [[ ! -e "$f" ]]; then echo "required os27 input missing: $f" >&2; missing=1; fi
-        done
-        if [[ "$missing" -ne 0 ]]; then
-          find "$OUTPUT" -maxdepth 4 \( -name '*.command.json' -o -name 'firmware.o' -o -name 'original-bindings-*' \) 2>/dev/null | head -30 >&2 || true
-          exit 1
-        fi
     - name: Swap in os27 tree (ios27/source and ios27/sources bridges)
       run: |
         set -euo pipefail
@@ -1307,12 +1333,38 @@ jobs:
         set -euo pipefail
         mkdir -p "$OUTPUT/logs"
         cd "$DEVICE"
-        python3 ios18/sources/QcomIris/tools/fetch-sources.py > "$OUTPUT/logs/qcomiris-fetch.log" 2>&1 || { tail -n 80 "$OUTPUT/logs/qcomiris-fetch.log"; exit 1; }
-        tail -n 3 "$OUTPUT/logs/qcomiris-fetch.log"
-        python3 scripts/build_ios27_board.py > "$OUTPUT/logs/os27-board.log" 2>&1 || { tail -n 240 "$OUTPUT/logs/os27-board.log"; exit 1; }
-        tail -n 25 "$OUTPUT/logs/os27-board.log" || true
-        ls -l "$OUTPUT/os27/aligned-build/kernel.native.macho"
-        shasum -a 256 "$OUTPUT/os27/aligned-build/kernel.native.macho"
+        BOARD="$OUTPUT/os27/board-build"
+        WIFI="$BOARD/wifi-source/Ath12kWifi"
+        # The board build re-stages its own source. Pre-seed deps at that destination
+        # so stage_ios18 does not discard the sparse checkouts' .git directories.
+        python3 - "$WIFI" <<'PY' 2>&1 | tee "$OUTPUT/logs/os27-wifi-source.log"
+        from pathlib import Path
+        import sys, os
+        sys.path.insert(0, str(Path.cwd()/'scripts'))
+        from marble_sources import stage_ios18
+        module = stage_ios18('Ath12kWifi', Path(sys.argv[1]))
+        seed = Path(os.environ['OUTPUT'])/'wifi/Ath12kWifi'
+        lock = Path('tools/source-lock.json')
+        if ((seed/'deps').is_dir() and (seed/lock).is_file() and (seed/lock).read_bytes() == (module/lock).read_bytes()
+                and not (module/'deps').exists() and not (module/'deps').is_symlink()):
+            (module/'deps').symlink_to(seed/'deps', target_is_directory=True)
+            print('Reusing Wi-Fi sources with an identical lock file')
+        PY
+        python3 "$WS/ci/fetch_ath12k_sources.py" "$WIFI" 2>&1 | tee -a "$OUTPUT/logs/os27-wifi-source.log"
+        python3 scripts/build_ios27_board.py > "$OUTPUT/logs/os27-board.log" 2>&1 || {
+          tail -n 240 "$OUTPUT/logs/os27-board.log"
+          if [[ -f "$BOARD/wifi.log" ]]; then
+            cp "$BOARD/wifi.log" "$OUTPUT/logs/os27-wifi-build.log"
+            tail -n 60 "$BOARD/wifi.log"
+          fi
+          exit 1
+        }
+        tail -n 25 "$OUTPUT/logs/os27-board.log"
+        for file in "$BOARD/kernel.native.macho" "$OUTPUT/os27/core-build/core.a" \
+                    "$BOARD"/lib{MarbleBoot,MarbleStorage,MarbleGpu,ArmCpu,ArmDTPlatform}.a; do
+          test -s "$file" || { echo "::error::Missing board output $file" >&2; exit 1; }
+        done
+        shasum -a 256 "$BOARD/kernel.native.macho"
     - name: Build fileset release reference (no prelink)
       run: |
         set -euo pipefail
@@ -1668,7 +1720,7 @@ jobs:
     - name: Install universal build tools
       run: |
         set -euo pipefail
-        brew install make llvm lld dtc mtools lzfse meson ninja bison flex cmake pkg-config zstd
+        brew install make llvm lld dtc mtools lzfse meson ninja bison flex cmake pkg-config zstd glslang
         if [[ ! -e /opt/homebrew/opt/llvm ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix llvm)" /opt/homebrew/opt/llvm; fi
         if [[ ! -e /opt/homebrew/opt/lld ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix lld)" /opt/homebrew/opt/lld; fi
         for formula in llvm lld bison flex zstd; do
@@ -1676,6 +1728,32 @@ jobs:
           if [[ -d "$prefix/bin" ]]; then echo "$prefix/bin" >> "$GITHUB_PATH"; fi
         done
         echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+    - name: Verify Mesa shader tools on this Mac
+      run: |
+        set -euo pipefail
+        bin="$(brew --prefix glslang)/bin"
+        if [[ ! -x "$bin/glslangValidator" ]]; then
+          if [[ ! -x "$bin/glslang" ]]; then
+            echo '::error::Homebrew glslang has no executable shader compiler' >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/mesa-tools"
+          ln -sfn "$bin/glslang" "$RUNNER_TEMP/mesa-tools/glslangValidator"
+          bin="$RUNNER_TEMP/mesa-tools"
+        fi
+        export PATH="$bin:$PATH"
+        printf '%s\n' "$bin" >> "$GITHUB_PATH"
+        command -v glslangValidator
+        glslangValidator --version
+        python3 - <<'PY'
+        import re, subprocess
+        version = subprocess.check_output(['glslangValidator', '--version'], text=True)
+        match = re.search(r'^Glslang Version:\s*\d+:(\d+)\.(\d+)', version, re.M | re.I)
+        if not match or tuple(map(int, match.groups())) < (12, 2):
+            raise SystemExit('Mesa Freedreno requires glslangValidator 12.2 or newer')
+        PY
+        command -v bison
+        command -v flex
     - name: Select marble storage profile
       run: |
         set -euo pipefail
@@ -1741,6 +1819,55 @@ jobs:
         rustup toolchain install 1.98.0 --profile minimal --component rust-src
         rustup target add aarch64-apple-ios --toolchain 1.98.0
         rustc +1.98.0 --print sysroot
+    - name: Fetch pinned Mesa and check NativeMetal patch
+      run: |
+        set -euo pipefail
+        export GIT_TERMINAL_PROMPT=0
+        mkdir -p "$ROOT/build" "$ROOT/inputs"
+        python3 -u - 2>&1 <<'PY' | tee "$ROOT/build/mesa-fetch.log"
+        import ast, os, pathlib, subprocess, tempfile
+        root = pathlib.Path(os.environ['ROOT'])
+        device = pathlib.Path(os.environ['DEVICE'])
+        source = root/'inputs/mesa-source'
+        rev = '85fda3b36405bcaea8bffc64aa4f2651dc90770d'
+        tree = 'b72ff1eb2138026ed6aba524770899faabf7d7c8'
+        script = ast.parse((device/'scripts/build_marble_mesa.py').read_text())
+        pins = [ast.literal_eval(n.value) for n in script.body if isinstance(n, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == 'REV' for t in n.targets)]
+        if pins != [rev]:
+            raise SystemExit('Mesa revision in consumer changed. Verify the source pin and NativeMetal patch.')
+        if source.exists() or source.is_symlink():
+            raise SystemExit('Expected a fresh workspace for Mesa checkout')
+        mirrors = (
+            'https://chromium.googlesource.com/external/gitlab.freedesktop.org/mesa/mesa',
+            'https://github.com/chaotic-cx/mesa-mirror.git',
+            'https://github.com/mirror/mesa.git',
+            'https://gitlab.freedesktop.org/mesa/mesa.git',
+        )
+        for url in mirrors:
+            with tempfile.TemporaryDirectory(prefix='mesa-fetch-', dir=source.parent) as work:
+                checkout = pathlib.Path(work)/'repo'
+                subprocess.run(['git','init','-q',checkout], check=True)
+                git = ['git','-C',checkout]
+                print('Fetching pinned Mesa', rev, 'from', url)
+                try:
+                    subprocess.run(git+['-c','credential.helper=', 'fetch','--no-tags','--depth=1',url,rev],
+                                   timeout=300, check=True)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                    print('::warning::Mesa download failed for',url,str(error))
+                    continue
+                def resolve(ref):
+                    return subprocess.check_output(git+['rev-parse','--verify',ref], text=True).strip()
+                if resolve('FETCH_HEAD^{commit}') != rev or resolve('FETCH_HEAD^{tree}') != tree:
+                    raise SystemExit('Fetched Mesa commit or source tree differs from the pinned revision')
+                subprocess.run(git+['checkout','-q','--detach',rev],check=True)
+                subprocess.run(git+['apply','--check',device/'patches/mesa/native-metal.patch'],check=True)
+                checkout.rename(source)
+                print('Mesa source and NativeMetal patch verified', rev, tree)
+                break
+        else:
+            raise SystemExit('No public mirror could fetch the pinned Mesa commit. See mesa-fetch.log.')
+        PY
     - name: Build Mesa iOS cross static libraries
       run: |
         set -euo pipefail
@@ -1751,16 +1878,17 @@ jobs:
           -r "$DEVICE/shared/source/scripts/requirements-adreno-compiler.txt"
         export PATH="$VENV/bin:$PATH"
         cd "$DEVICE"
-        if ! python3 scripts/build_marble_mesa.py > "$ROOT/build/mesa-cross.log" 2>&1; then
-          echo "default Mesa mirror failed; retrying with github.com/mesa3d/mesa.git" >&2
-          tail -n 40 "$ROOT/build/mesa-cross.log" || true
-          rm -rf "$ROOT/inputs/mesa-source" "$ROOT/inputs/mesa-build" "$ROOT/inputs/mesa-build.cross"
-          python3 scripts/build_marble_mesa.py --mirror https://github.com/mesa3d/mesa.git \
-            >> "$ROOT/build/mesa-cross.log" 2>&1 || { tail -n 120 "$ROOT/build/mesa-cross.log"; exit 1; }
+        command -v glslangValidator
+        glslangValidator --version
+        test "$(git -C "$ROOT/inputs/mesa-source" rev-parse --verify HEAD)" = 85fda3b36405bcaea8bffc64aa4f2651dc90770d
+        if ! python3 -u scripts/build_marble_mesa.py > "$ROOT/build/mesa-cross.log" 2>&1; then
+          echo '::error::Mesa iOS build failed after source verification. See mesa-cross.log.' >&2
+          grep -m 8 -E 'ERROR:|FAILED:|error:|fatal:|not found or not executable' "$ROOT/build/mesa-cross.log" || true
+          tail -n 100 "$ROOT/build/mesa-cross.log" || true
+          exit 1
         fi
-        git -C "$ROOT/inputs/mesa-source" rev-parse HEAD
         git -C "$ROOT/inputs/mesa-source" diff --full-index HEAD | cmp - "$DEVICE/patches/mesa/native-metal.patch"
-        test -f "$ROOT/inputs/mesa-build.cross"
+        test -s "$ROOT/inputs/mesa-build.cross"
         echo "mesa cross libraries ready"
     - name: Build host Mesa and nm_air_precompile
       run: |
@@ -1939,6 +2067,13 @@ jobs:
         mkdir -p "$DIAG"
         [[ -f "$ROOT/inputs-sys-report.json" ]] && cp "$ROOT/inputs-sys-report.json" "$DIAG/"
         [[ -f "$ROOT/build/mounts.json" ]] && cp "$ROOT/build/mounts.json" "$DIAG/"
+        for spec in "$ROOT/inputs/mesa-build/meson-logs/meson-log.txt" "$WS/tools/marble-build/mesa-host/build/meson-logs/meson-log.txt"; do
+          [[ -f "$spec" ]] || continue
+          case "$spec" in
+            */mesa-host/*) cp "$spec" "$DIAG/meson-host.log" ;;
+            *) cp "$spec" "$DIAG/meson-cross.log" ;;
+          esac
+        done
         for log in "$ROOT"/build/*.log; do
           [[ -f "$log" ]] || continue
           cp "$log" "$DIAG/"
