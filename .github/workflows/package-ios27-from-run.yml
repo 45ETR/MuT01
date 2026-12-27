@@ -1,673 +1,332 @@
-name: Package marble iOS 27.2 from existing artifacts (quiet kernel + UI geometry + 20:9 canvas + icon metrics)
+name: Resume marble iOS 27 power build
+run-name: Marble 24C101 / resume 52032553702 / debug 3x 120 Hz
 on:
   workflow_dispatch:
-    inputs:
-      source_repository:
-        description: Repository containing the build branch
-        required: true
-        default: FoXLinne/UniXNU_marble
-        type: string
-      source_ref:
-        description: Branch or commit to build
-        required: true
-        default: port/ios27.2-marble
-        type: string
-      build_run_id:
-        description: Run id whose kernel_only (or kernel) and gpu artifacts are reused (defaults to quietperf run 50607921317)
-        required: false
-        default: '50607921317'
-        type: string
-      publish_install_windows:
-        description: Publish decrypted OS/SystemOS install windows to the rolling GitHub Release
-        required: true
-        default: true
-        type: boolean
-      data_seed_source:
-        description: >-
-          Data seed source. os_skeleton generates a first-install 64 GiB APFS
-          Data seed from the mounted OS /private/var skeleton (official
-          make-data-seed --skip-setup equivalent); private reuses
-          $IOS27_PRIVATE_INPUTS_URL data/Data.rdisk + seed.json.
-        required: true
-        default: os_skeleton
-        type: choice
-        options:
-        - os_skeleton
-        - private
 permissions:
-  contents: write
+  contents: read
   actions: read
 concurrency:
-  group: marble-ios27-package-from-run
+  group: marble-ios27-universal
   cancel-in-progress: false
+env:
+  DATA_GIB: '64'
+  CHIP_ID: '1a2b3c4d5e6f7788'
+  WS: ${{ github.workspace }}
+  ROOT: ${{ github.workspace }}/outputs/UniXNU_marble
+  MARBLE_OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALL_CLEANUP: '1'
 jobs:
-  package:
+  build:
+    name: Restore 4 inputs, build the power kernel and firmware, package image
     runs-on: xcode-27
     timeout-minutes: 360
     env:
       DEVICE: ${{ github.workspace }}/work/UniXNU
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble/ios27_24B119
-      HOMEBREW_NO_AUTO_UPDATE: '1'
-      HOMEBREW_NO_INSTALL_CLEANUP: '1'
-      KERNEL_ARTIFACT: marble-ios27-kernel-${{ github.run_id }}
     steps:
-    - name: Check out source
+    - name: Restore and verify four archives from 52032553702
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        command -v gh >/dev/null || brew install gh
+        python3 - <<'PY'
+        """Restore only the four verified archives from the original power build."""
+        import hashlib
+        import json
+        import os
+        from pathlib import Path
+        import subprocess
+        import tempfile
+        import time
+        import zipfile
+
+        REPO = '45ETR/MuT01'
+        REPO_ID = 1432200661
+        RUN = 52032553702
+        COMMIT = 'c4260ac32e6111cdb19bde9139add44be26bae1d'
+        DEST = {'board':'board-dl', 'sdk-inputs':'sdk-dl', 'universal-inputs':'inputs-dl', 'nativemetal':'nm-dl'}
+
+
+        def validate_info(item, part, wanted):
+            source = item['workflow_run']
+            if (item['name'] != f'marble-os27-{part}-{RUN}' or item['expired'] or
+                    source['id'] != RUN or source['head_sha'] != COMMIT or
+                    source['repository_id'] != REPO_ID or source['head_repository_id'] != REPO_ID or
+                    [item['id'], item['size_in_bytes'], item['digest']] != wanted):
+                raise ValueError('Missing, expired or changed source archive: ' + part)
+
+
+        def api(endpoint, out):
+            for attempt in range(4):
+                with out.open('wb') as stream:
+                    result = subprocess.run(['gh', 'api', '--hostname', 'github.com',
+                                            f'/repos/{REPO}/actions/artifacts/{endpoint}'], stdout=stream)
+                if not result.returncode:
+                    return
+                if attempt == 3:
+                    raise RuntimeError('GitHub artifact fetch failed: ' + endpoint)
+                time.sleep(2 ** attempt)
+
+
+        def restore(pins, tmp, fetch=api):
+            if set(pins) != set(DEST):
+                raise ValueError('Expected exactly four required archives')
+            with tempfile.TemporaryDirectory(dir=tmp, prefix='verified-input-') as scratch:
+                info, data = Path(scratch)/'info.json', Path(scratch)/'input.zip'
+                for part, wanted in pins.items():
+                    fetch(str(wanted[0]), info)
+                    validate_info(json.loads(info.read_bytes()), part, wanted)
+                for part, (aid, size, digest) in pins.items():
+                    print('Restoring', part, aid, size, flush=True)
+                    for attempt in range(3):
+                        fetch(f'{aid}/zip', data)
+                        if data.stat().st_size == size:
+                            break
+                        if attempt == 2:
+                            raise ValueError('Truncated GitHub archive: ' + part)
+                    with data.open('rb') as source:
+                        if 'sha256:' + hashlib.file_digest(source,'sha256').hexdigest() != digest:
+                            raise ValueError('Incorrect GitHub archive SHA-256: ' + part)
+                    destination = tmp / DEST[part]
+                    destination.mkdir()
+                    with zipfile.ZipFile(data) as archive:
+                        entries = archive.namelist()
+                        if (not entries or len(entries) != len(set(entries)) or
+                                not all((destination / p).resolve().is_relative_to(destination.resolve()) for p in entries)):
+                            raise ValueError('Unexpected GitHub archive entries')
+                        archive.extractall(destination)
+                    data.unlink()
+                    print('Verified', part, digest, flush=True)
+
+
+        def main(pins):
+            if os.environ.get('GITHUB_REPOSITORY_ID') != str(REPO_ID):
+                raise ValueError('The original repository is required for cross-run artifacts')
+            restore(pins, Path(os.environ['RUNNER_TEMP']))
+
+        main({
+            "board": [
+                17944707823,
+                115109,
+                "sha256:c7989e0645fb8ec1f60991f0703c4abb64d3e9ec85b5ee62afa8cdd38b710410"
+            ],
+            "sdk-inputs": [
+                17945297634,
+                534547162,
+                "sha256:4547a06142fd6cabf58e768a0e1bd0a1ce5c39e81055ae57bf45be931423fb44"
+            ],
+            "universal-inputs": [
+                17945981141,
+                18791929,
+                "sha256:e7150449125c1e6ea0f02ca782607bdf0c9d5a01e7ca28840aa73dc5826f3849"
+            ],
+            "nativemetal": [
+                17945028948,
+                87872461,
+                "sha256:1440a632cb32ef8f0cf0d649126876d3b38ae8925c7bab25743d467db8145182"
+            ]
+        })
+        PY
+    - name: Materialise make_inputs_sys.py
+      run: |
+        set -euo pipefail
+        python3 - "$WS/ci" <<'PY'
+        import base64, pathlib, sys, zlib
+        dest = pathlib.Path(sys.argv[1])
+        dest.mkdir(parents=True, exist_ok=True)
+        files = {
+            'make_inputs_sys.py': (
+        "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"
+        "2jymoL9w/oCVCZvtBcY2LlV8Yvw9/4c6nSAxVU5eF7lbNgKwirKXiR4secmJiiVbTPp5t5JNXOUyCkCkFBRUoRYJAhpbRn9o"
+        "lJt0JZPYViN0tFVWU5QqtygfiHe2rjqVD4oXi35flKkEN2wJOInUpXJjixzwB3r7w7WJelhLSi42VqjaGGtbe1kI2Mpitbim"
+        "46Uu5pAebINJ5EsnuVnHC9v6ydkAcWGZikXKaJvzSwEJZUv0XQIEgzGRtPPXnZdkv6OR7KzU0448SZaPrjJMCPhLYU4DMZJU"
+        "wUy8S0U+k6iMn0NbtIQsfWOmqrs39EgBDkOpPMk9nIpKIXc+HrzFxTzX6Z6KcEdupQox1iq1hz1essJNS3y/zW22KhhX+bVh"
+        "9VKm9uCTgks53c0KxI6EAymP3T3WpC6fN2Qvq+QfK3kAytX19JVPKoZW3LEpZ8YR1c1nofabLKuwNi0uvWDGtPJjZSTfVXdJ"
+        "ytgCO5rGtRb542M9DXm5hTybg6ZS4a7L5w4HS5yNTwpXjw+bqwIp9K4ogcyCaJ6hKV6JUR+lP3+fT8dUNbyw/vFwsjr/9d0/"
+        "Hro9/L91oCzQnNE43bUOs2wdtNHe8CIBYw36kojVhYX7ri6xVBVeS/QnMsuVYUgLs3O7KNvX8f17o+ewr9crawHVUnksXOaA"
+        "vqMQ6cNbHvvVTIyHIk7yCkLZ/ifZ4BcTf0ejJZQVXdskvgGBJuiSTl26f7MJCq4cH8fFlLgujKTJjflcfbcUXwjDAf+f3H3I"
+        "mZho1WvTeXdaY0E6V8/14UOVZMeI4C8iv/2UA2LH1TcUMWPcdCIRgSf/AKznYllpnk9nbM31MAtuP+32/Wc8ukDQ5aY6yg3Z"
+        "ya65cGYvi6m2zxUWky/kFRQ5QPL5tTQryFSv3gMM9uGDiwoNy0yHZMBv4bUZOUkzGx85G29rG+C39OKb5TtYtAxS+WxTFqmX"
+        "5uVnO5WzVkGN3+KFleYZUNhaeS83xYnzM7J0F5pH1/up/JgKdxlHdNSUqC39dMt68lAURY1VCaGoF/XxE9AFceKXWIc3Rx4F"
+        "34YRRTtyWq1qSrnQAtg5lS4iq+Cj+YbLWYrNPD1ztIYHlOfbn4yiXn0dzRbtpgSAxAGlJySvzSSbqTA+byYfpSneelxzJYZK"
+        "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"
+        "d4EDoY3/Bdlels4="
+        ),
+        }
+        for name, encoded in files.items():
+            dest.joinpath(name).write_bytes(zlib.decompress(base64.b64decode(encoded)))
+        print('bundled helpers:', sorted(path.name for path in dest.iterdir()))
+        PY
+        chmod +x "$WS/ci/"*.py
+        python3 -m py_compile "$WS/ci/"*.py
+    - name: Check out os27 consumer source
       uses: actions/checkout@v4
       with:
-        repository: ${{ inputs.source_repository }}
-        ref: ${{ inputs.source_ref }}
+        repository: FoXLinne/UniXNU_marble
+        ref: 5b99cfbcffbba6cbeca9bb92260fb9604ed3eb53
         path: work/UniXNU
         fetch-depth: 1
         token: ${{ secrets.IOS27_SOURCE_REPO_TOKEN || github.token }}
-    - name: Apply UI geometry fix (upstream 86d84f33 + compact island identity)
+        persist-credentials: false
+    - name: Select marble storage profile
       run: |
         set -euo pipefail
-        git -C "$DEVICE" apply --whitespace=nowarn <<'PATCH'
-        --- a/package/MarbleScreenGeometry.m
-        +++ b/package/MarbleScreenGeometry.m
-        @@ -1,9 +1,11 @@
-         // SPDX-License-Identifier: MIT
-         #import <Foundation/Foundation.h>
-        +#include <CoreGraphics/CGAffineTransform.h>
-         #include <CoreGraphics/CGGeometry.h>
-         #include <math.h>
-         #include <objc/message.h>
-         #include <objc/runtime.h>
-        +#include <stdlib.h>
-         #include <string.h>
-         #include "MarbleScreenGeometry.h"
-         #include "MarbleScreenGeometryProfile.h"
-        @@ -25,6 +27,12 @@
-                 size = CGSizeMake(MARBLE_UI_ZOOMED_WIDTH, MARBLE_UI_ZOOMED_HEIGHT);
-             return ((id (*)(id, SEL, NSUInteger, id, CGSize))originalZoomMode)(
-                 self, selector, option, name, size);
-        +}
-        +
-        +static BOOL matchesPanelDimensions(double shortSide, double longSide, double width, double height)
-        +{
-        +    return fabs(shortSide - fmin(width, height)) < 0.5 &&
-        +           fabs(longSide - fmax(width, height)) < 0.5;
-         }
-         
-         static BOOL panelScreen(id screen)
-        @@ -38,8 +46,9 @@
-                 bounds.size = ((CGSize (*)(id, SEL))objc_msgSend)(configuration, sel_registerName("pixelSize"));
-             double shortSide = fmin(bounds.size.width, bounds.size.height);
-             double longSide = fmax(bounds.size.width, bounds.size.height);
-        -    return fabs(shortSide - MARBLE_UI_NATIVE_WIDTH) < 0.5 &&
-        -           fabs(longSide - MARBLE_UI_NATIVE_HEIGHT) < 0.5;
-        +    return matchesPanelDimensions(shortSide, longSide, MARBLE_UI_NATIVE_WIDTH, MARBLE_UI_NATIVE_HEIGHT) ||
-        +           matchesPanelDimensions(shortSide, longSide, MARBLE_UI_STANDARD_WIDTH, MARBLE_UI_STANDARD_HEIGHT) ||
-        +           matchesPanelDimensions(shortSide, longSide, MARBLE_UI_ZOOMED_WIDTH, MARBLE_UI_ZOOMED_HEIGHT);
-         }
-         
-         static NSInteger screenType(id self, SEL selector)
-        @@ -54,6 +63,7 @@
-             return type;
-         }
-         
-        +
-         static void ensureDensity(id self, SEL selector)
-         {
-             if (!panelScreen(self)) {
-        @@ -64,9 +74,9 @@
-             CGFloat nativeScale = ((CGFloat (*)(id, SEL))objc_msgSend)(self, sel_registerName("nativeScale"));
-             if (!(scale > 0)) scale = MARBLE_UI_DISPLAY_SCALE;
-             if (!(nativeScale > 0)) nativeScale = MARBLE_UI_DISPLAY_SCALE;
-        -    // UIKeyboardDockView uses this physical measurement for button placement
-        -    // and touch regions. The panel dimensions supply it before Gestalt's cache.
-        -    CGFloat inch = MARBLE_UI_PIXELS_PER_INCH / scale;
-        +    // UIKeyboardDockView and Dynamic Type density queries use nativeScale so
-        +    // Standard (375pt) and Display Zoom (320pt) scale consistently.
-        +    CGFloat inch = MARBLE_UI_PIXELS_PER_INCH / nativeScale;
-             CGFloat millimeter = MARBLE_UI_PIXELS_PER_INCH / (25.4 * nativeScale);
-             memcpy((uint8_t *)(void *)self + ivar_getOffset(pointsPerInchCache), &inch, sizeof(inch));
-             memcpy((uint8_t *)(void *)self + ivar_getOffset(pointsPerMillimeterCache), &millimeter, sizeof(millimeter));
-        @@ -137,9 +147,10 @@
-         
-         static MarbleEdgeInsets peripheryInsets(id self, SEL selector)
-         {
-        +    MarbleEdgeInsets native = ((MarbleEdgeInsets (*)(id, SEL))originalPeripheryInsets)(self, selector);
-             if (panelScreen(self))
-        -        return (MarbleEdgeInsets){sensorTop() + sensorSize().height, 0, 0, 0};
-        -    return ((MarbleEdgeInsets (*)(id, SEL))originalPeripheryInsets)(self, selector);
-        +        return (MarbleEdgeInsets){2.0 * sensorTop() + sensorSize().height, native.left, native.bottom, native.right};
-        +    return native;
-         }
-         
-         static CGRect interSensor(id self, SEL selector)
-        @@ -163,8 +174,18 @@
-         {
-             id native = ((id (*)(id, SEL))originalEdgeInfo)(self, selector);
-             id info = [[native copy] autorelease];
-        +    // Symmetric top/bottom margin around the slim sensor pill (2*sensorTop + sensorHeight)
-        +    // places status bar text center at (sensorTop + sensorHeight/2), dead-level with the pill.
-        +    CGFloat top = 2.0 * sensorTop() + sensorSize().height;
-        +    id oldPeriphery = ((id (*)(id, SEL))objc_msgSend)(native, sel_registerName("peripheryInsets"));
-        +    CGFloat pLeft = 0, pBottom = 0, pRight = 0;
-        +    if (oldPeriphery) {
-        +        pLeft = ((CGFloat (*)(id, SEL))objc_msgSend)(oldPeriphery, sel_registerName("leftInset"));
-        +        pBottom = ((CGFloat (*)(id, SEL))objc_msgSend)(oldPeriphery, sel_registerName("bottomInset"));
-        +        pRight = ((CGFloat (*)(id, SEL))objc_msgSend)(oldPeriphery, sel_registerName("rightInset"));
-        +    }
-             ((void (*)(id, SEL, id))objc_msgSend)(info, sel_registerName("setPeripheryInsets:"),
-        -        insetWrapper(sensorTop() + sensorSize().height, 0, 0, 0));
-        +        insetWrapper(top, pLeft, pBottom, pRight));
-             return info;
-         }
-         
-        @@ -200,8 +221,67 @@
-             Method method = classMethod ? class_getClassMethod(cls, sel_registerName(selector)) :
-                                          class_getInstanceMethod(cls, sel_registerName(selector));
-             if (!method || method_getImplementation(method) == replacement) return;
-        -    *original = method_getImplementation(method);
-        +    if (original) *original = method_getImplementation(method);
-             method_setImplementation(method, replacement);
-        +}
-        +
-        +static IMP originalScreenNativeScale, originalEffectiveScale, originalEffectiveScaleTransform;
-        +static IMP originalDynamicSetupContainer, originalDynamicAvoidanceUpdated;
-        +static _Thread_local int statusBarNativeScaleOverride;
-        +
-        +static CGFloat screenNativeScale(id self, SEL selector)
-        +{
-        +    CGFloat nativeScale = ((CGFloat (*)(id, SEL))originalScreenNativeScale)(self, selector);
-        +    if (statusBarNativeScaleOverride > 0 && panelScreen(self)) {
-        +        CGFloat scale = ((CGFloat (*)(id, SEL))objc_msgSend)(self, sel_registerName("_scale"));
-        +        // DynamicSplit was only designed for nativeScale == scale (e.g. 3.0 == 3.0).
-        +        // In Standard mode (2.88 < 3.0), normalizing _nativeScale to _scale inside
-        +        // STUIStatusBar eliminates the 360pt vs 375pt width/scale mismatch between
-        +        // Home Screen, apps, and Control Center compact/expanded status bars.
-        +        if (scale > 0 && nativeScale > 0 && nativeScale < scale)
-        +            return scale;
-        +    }
-        +    return nativeScale;
-        +}
-        +
-        +static CGFloat statusBarEffectiveScale(id self, SEL selector, Class cls, id screen)
-        +{
-        +    statusBarNativeScaleOverride++;
-        +    CGFloat result = ((CGFloat (*)(id, SEL, Class, id))originalEffectiveScale)(self, selector, cls, screen);
-        +    statusBarNativeScaleOverride--;
-        +    return result;
-        +}
-        +
-        +static CGAffineTransform statusBarEffectiveScaleTransform(id self, SEL selector)
-        +{
-        +    statusBarNativeScaleOverride++;
-        +    CGAffineTransform result = ((CGAffineTransform (*)(id, SEL))originalEffectiveScaleTransform)(self, selector);
-        +    statusBarNativeScaleOverride--;
-        +    return result;
-        +}
-        +
-        +static id dynamicSplitSetupContainer(id self, SEL selector, id containerView)
-        +{
-        +    statusBarNativeScaleOverride++;
-        +    id result = ((id (*)(id, SEL, id))originalDynamicSetupContainer)(self, selector, containerView);
-        +    statusBarNativeScaleOverride--;
-        +    return result;
-        +}
-        +
-        +static void dynamicSplitAvoidanceUpdated(id self, SEL selector, CGRect oldFrame, id settings, NSUInteger options)
-        +{
-        +    if ((options & 1) && [self respondsToSelector:sel_registerName("statusBar")]) {
-        +        id sb = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("statusBar"));
-        +        if (sb && [sb respondsToSelector:sel_registerName("avoidanceFrame")]) {
-        +            CGRect current = ((CGRect (*)(id, SEL))objc_msgSend)(sb, sel_registerName("avoidanceFrame"));
-        +            if (current.size.width <= 120.0)
-        +                options &= ~(NSUInteger)1;
-        +        }
-        +    }
-        +    statusBarNativeScaleOverride++;
-        +    ((void (*)(id, SEL, CGRect, id, NSUInteger))originalDynamicAvoidanceUpdated)(
-        +        self, selector, oldFrame, settings, options);
-        +    statusBarNativeScaleOverride--;
-         }
-         
-         static void installLayoutConsumers(void)
-        @@ -209,6 +289,7 @@
-             if (__atomic_exchange_n(&integrations, 1, __ATOMIC_ACQUIRE)) return;
-             replaceMethod("DBSDisplayZoomMode", "initWithDisplayZoomOption:localizedName:size:",
-                           NO, (IMP)zoomMode, &originalZoomMode);
-        +    replaceMethod("UIScreen", "_nativeScale", NO, (IMP)screenNativeScale, &originalScreenNativeScale);
-             replaceMethod("UIScreen", "_displayCornerRadius", NO, (IMP)cornerRadius, &originalCornerRadius);
-             replaceMethod("UIScreen", "_displayCornerRadiusIgnoringZoom", NO, (IMP)cornerRadius, &originalCornerIgnoringZoom);
-             replaceMethod("UIScreen", "_exclusionArea", NO, (IMP)exclusionArea, &originalExclusionArea);
-        @@ -225,6 +306,15 @@
-                           (IMP)apertureInset, &originalApertureInset);
-             replaceMethod("SBUISystemApertureLayoutMetrics", "_deviceNativeScreenSizeInPoints", YES,
-                           (IMP)apertureCanvas, &originalApertureCanvas);
-        +    replaceMethod("STUIStatusBar", "_effectiveScaleForVisualProviderClass:targetScreen:",
-        +                  YES, (IMP)statusBarEffectiveScale, &originalEffectiveScale);
-        +    replaceMethod("STUIStatusBar", "_effectiveScaleTransform",
-        +                  NO, (IMP)statusBarEffectiveScaleTransform, &originalEffectiveScaleTransform);
-        +    replaceMethod("STUIStatusBarVisualProvider_DynamicSplit", "setupInContainerView:",
-        +                  NO, (IMP)dynamicSplitSetupContainer, &originalDynamicSetupContainer);
-        +    replaceMethod("STUIStatusBarVisualProvider_DynamicSplit",
-        +                  "avoidanceFrameUpdatedFromFrame:withAnimationSettings:options:",
-        +                  NO, (IMP)dynamicSplitAvoidanceUpdated, &originalDynamicAvoidanceUpdated);
-             __atomic_store_n(&integrations, 0, __ATOMIC_RELEASE);
-         }
-         
-        --- a/scripts/marble_display_geometry.py
-        +++ b/scripts/marble_display_geometry.py
-        @@ -24,10 +24,20 @@
-                         native_points_scale=native_scale)
-         
-         
-        +# Each OS build compiles the screen category of its own identity profile.  The
-        +# iOS 27 candidate runs the 24B119 profile, which is not the iOS 18.7.11 table.
-        +IDENTITY_PROFILES = {
-        +    'ios18': 'profiles/ios-18.7.11-22H384.toml',
-        +    'ios27': 'profiles/os/ios-27.2-24B119/profile.toml',
-        +}
-        +
-        +
-         def write_ui_header(path, target):
-             display = display_geometry()
-        -    identity = tomllib.loads((DEVICE / 'profiles/ios-18.7.11-22H384.toml').read_text())['ui_identity']
-        -    category = identity['screen_category'] if target == 'ios18' else -1
-        +    identity_profile = IDENTITY_PROFILES.get(target)
-        +    identity = (tomllib.loads((DEVICE / identity_profile).read_text())['ui_identity']
-        +                if identity_profile else None)
-        +    category = identity['screen_category'] if identity else -1
-             layout = tomllib.loads((DEVICE / 'profiles/marble-display.toml').read_text())['layout']
-             native_scale = display['width_pixels'] / layout['logical_width']
-             path.write_text(f'''// Generated from the device display and OS identity profiles.
-        --- a/scripts/build_ios27_runtime.py
-        +++ b/scripts/build_ios27_runtime.py
-        @@ -248,8 +248,9 @@
-             turnip = bundle / 'libvulkan_freedreno.dylib'
-             turnip_hash = sha256(turnip)
-             library = bundle / 'MarblePhoneUI.dylib'
-        -    # D84 screen category (11) retained for the rendered phone UI geometry.
-        -    write_ui_header(output / 'MarbleScreenGeometryProfile.h', 'ios18')
-        +    # Screen category 11 comes from the 24B119 ui_identity (not the iOS 18
-        +    # profile); the rendered phone UI still targets the 375-point standard canvas.
-        +    write_ui_header(output / 'MarbleScreenGeometryProfile.h', 'ios27')
-             run('xcrun', 'clang', '-target', IOS27_TARGET, '-isysroot', iphoneos_sdk(),
-                 '-O2', '-Wall', '-Wextra', '-Werror', '-fno-objc-arc', '-dynamiclib',
-                 '-I', output, REPO / 'package/MarblePhoneUI.m',
-        --- a/profiles/os/ios-27.2-24B119/profile.toml
-        +++ b/profiles/os/ios-27.2-24B119/profile.toml
-        @@ -123,11 +123,14 @@
-         "name" = "iPhone 15 Pro Max"
-         "target_type" = "D84"
-         "hardware_model" = "D84AP"
-        -"artwork_device_subtype" = 2796
-        +# The 1080x2400 panel renders a 375pt standard canvas: advertise the compact
-        +# Dynamic Island (2556) metrics instead of the 430pt Pro Max (2796) set.
-        +"artwork_device_subtype" = 2556
-         "screen_category" = 11
-         "compatible_device_fallback" = "iPhone15,3"
-         "generation" = 1602
-        -"large_format_phone" = true
-        +# The 375pt family is not the 430pt large-format phone layout.
-        +"large_format_phone" = false
-         "island_notch_location" = 144
-         "chrome_identifier" = "com.apple.dt.devicekit.chrome.phone8"
-         "oled_display" = true
-        --- a/ios27/source/profiles/os/ios-27.2-24B119/profile.toml
-        +++ b/ios27/source/profiles/os/ios-27.2-24B119/profile.toml
-        @@ -123,11 +123,14 @@
-         "name" = "iPhone 15 Pro Max"
-         "target_type" = "D84"
-         "hardware_model" = "D84AP"
-        -"artwork_device_subtype" = 2796
-        +# The 1080x2400 panel renders a 375pt standard canvas: advertise the compact
-        +# Dynamic Island (2556) metrics instead of the 430pt Pro Max (2796) set.
-        +"artwork_device_subtype" = 2556
-         "screen_category" = 11
-         "compatible_device_fallback" = "iPhone15,3"
-         "generation" = 1602
-        -"large_format_phone" = true
-        +# The 375pt family is not the 430pt large-format phone layout.
-        +"large_format_phone" = false
-         "island_notch_location" = 144
-         "chrome_identifier" = "com.apple.dt.devicekit.chrome.phone8"
-         "oled_display" = true
-        --- a/profiles/runtime/ios27-24B119/target.json
-        +++ b/profiles/runtime/ios27-24B119/target.json
-        @@ -71,7 +71,7 @@
-           },
-           "ui": {
-             "screen_category": 11,
-        -    "identity_source": "profiles/ios-18.7.11-22H384.toml [ui_identity] (D84 spoof retained for 27.2)",
-        +    "identity_source": "profiles/os/ios-27.2-24B119/profile.toml [ui_identity] (D84 spoof retained for 27.2; compact 2556 / non-large-format artwork for the 375pt canvas)",
-             "compiler_target": "arm64e-apple-ios27.0"
-           },
-           "tunings": {
-        PATCH
-        grep -q 'nativeScale' "$DEVICE/package/MarbleScreenGeometry.m"
-        grep -q '"artwork_device_subtype" = 2556' "$DEVICE/profiles/os/ios-27.2-24B119/profile.toml"
-        grep -q '"large_format_phone" = false' "$DEVICE/profiles/os/ios-27.2-24B119/profile.toml"
-        grep -q "'ios27'" "$DEVICE/scripts/build_ios27_runtime.py"
-        echo 'UI geometry fix applied (upstream 86d84f33 status bar scale + compact island identity 2556)'
-    - name: Apply UI geometry-next fix (20:9 canvas + icon/label metrics)
-      run: |
-        set -euo pipefail
-        git -C "$DEVICE" apply --whitespace=nowarn <<'PATCH'
-        --- a/profiles/marble-display.toml
-        +++ b/profiles/marble-display.toml
-        @@ -7,12 +7,17 @@
-         # m16t_36_0d_0b_dsc_vid in the captured marble firmware device tree.
-         
-         [layout]
-        -# Apple mini display modes; scanout uses the marble panel dimensions.
-        +# The 20:9 panel needs a 20:9 render canvas. 1125x2500 is the 375pt mini
-        +# layout at 3x, so the 1080x2400 scanout is an exact 0.96 downscale on both
-        +# axes (1125 -> 1080 and 2500 -> 2400) instead of 0.96 x 0.985 (2.6% stretch).
-        +# This table only drives the generated header, the wallpaper folder name and
-        +# the corner radius; the mode/canvas size is requested with the /chosen
-        +# canvas-width/canvas-height keys written by scripts/pack_ios27.py.
-         logical_width = 375.0
-        -reference_height = 812.0
-        +reference_height = 833.3333333333334
-         home_screen = "D52"
-         standard_width_pixels = 1125
-        -standard_height_pixels = 2436
-        +standard_height_pixels = 2500
-         zoomed_width_pixels = 960
-         zoomed_height_pixels = 2079
-         zoomed_screen_category = 12
-        --- a/scripts/pack_ios27.py
-        +++ b/scripts/pack_ios27.py
-        @@ -263,6 +263,12 @@
-                 chosen[0][key] = apple_chosen[key]
-             geometry, layout = display_geometry(), display_layout()
-             chosen[0]['display-scale'] = struct.pack('<I', geometry['scale'])
-        +    # Logical render canvas for the IOMobileFramebuffer display nub
-        +    # (LegacyDisplayProbe.cpp forwards these /chosen keys).  make-marble-adt.py
-        +    # wrote the same pair for the iOS 18 phone canvas.  A 20:9 canvas
-        +    # (1125x2500) makes the 1080x2400 scanout a uniform 0.96 downscale.
-        +    chosen[0]['canvas-width'] = struct.pack('<I', layout['standard_width_pixels'])
-        +    chosen[0]['canvas-height'] = struct.pack('<I', layout['standard_height_pixels'])
-             chosen[0]['dot-pitch'] = struct.pack('<I', geometry['pixels_per_inch'])
-             chosen[0]['display-physical-size-mm'] = struct.pack('<II', geometry['width_mm'], geometry['height_mm'])
-             product['artwork-scale-factor'] = struct.pack('<I', geometry['scale'])
-        --- a/board.toml
-        +++ b/board.toml
-        @@ -56,7 +56,7 @@
-         "title" = "UniXNU"
-         "dram_size" = "0x400000000"
-         "panic_screen" = true
-        -"kernel_args" = ["-v", "serial=3", "keepsyms=1", "debug=0x14e", "msgbuf=4194304", "early_console=1", "-no_slto_panic", "cpus=8", "memory-outside=1", "smp=1", "armcpu-self-ipi=1", "armcpu-ipi-intid=1", "armcpu-redist-ipi=1", "marble-ufs=1", "marble-adreno=1", "fb-gpu=1", "fb-bgra=1", "sheng-gpu-addon=1", "diag=1", "marble-display-flip=1", "marble-display-mmio=1", "dpu-scanout=1", "vsync=120", "vsync-fixed=1", "marble-wifi=4", "marble-wifi-service=1", "marble-audio=2", "bluetooth=1", "marble-haptics=2", "rootstage-runtime-usb=0", "marble-native-services=1", "appsync=1", "gpu-addon=1", "gpu-ttbr=2", "gpu-preempt=2", "early-retire=0", "offline-legacy-phase=4", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-transfer=1", "offline-legacy-retire=1", "offline-legacy-cpu-present=1", "offline-legacy-validate=1", "offline-key-events=1", "aks=1", "owner-dataprotect=1", "owner-staged-apps=1", "sheng-aks=1", "sheng-aks-sls=3", "marble-display-scale=3", "marble-ui-identity=1602", "sheng-disable-jobs=com.apple.CommCenter,com.apple.locationd,com.apple.fairplayd.H2", "marble-skip-setup=1", "no-lc=1"]
-        +"kernel_args" = ["-v", "serial=3", "keepsyms=1", "debug=0x14e", "msgbuf=4194304", "early_console=1", "-no_slto_panic", "cpus=8", "memory-outside=1", "smp=1", "armcpu-self-ipi=1", "armcpu-ipi-intid=1", "armcpu-redist-ipi=1", "marble-ufs=1", "marble-adreno=1", "fb-gpu=1", "fb-bgra=1", "sheng-gpu-addon=1", "diag=1", "marble-display-flip=1", "marble-display-mmio=1", "dpu-scanout=1", "vsync=120", "vsync-fixed=1", "marble-wifi=4", "marble-wifi-service=1", "marble-audio=2", "bluetooth=1", "marble-haptics=2", "rootstage-runtime-usb=0", "marble-native-services=1", "appsync=1", "gpu-addon=1", "gpu-ttbr=2", "gpu-preempt=2", "early-retire=0", "offline-legacy-phase=4", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-pm=1", "offline-legacy-transfer=1", "offline-legacy-retire=1", "offline-legacy-cpu-present=1", "offline-legacy-validate=1", "offline-key-events=1", "aks=1", "owner-dataprotect=1", "owner-staged-apps=1", "sheng-aks=1", "sheng-aks-sls=3", "marble-display-scale=3", "marble-ui-identity=1602", "ui-icon=110", "ui-label=115", "sheng-disable-jobs=com.apple.CommCenter,com.apple.locationd,com.apple.fairplayd.H2", "marble-skip-setup=1", "no-lc=1"]
-         
-         ["payload"."adt"]
-         "chip_id" = "8030"
-        --- a/package/MarblePhoneUI.m
-        +++ b/package/MarblePhoneUI.m
-        @@ -141,9 +141,255 @@
-             return ((Class (*)(id, SEL, id, id))binding->original)(self, selector, screen, info);
-         }
-         
-        +// SpringBoardHome icon/label metrics.
-        +//
-        +// The home grid, the icon artwork size and the label font come from
-        +// SpringBoardHome's screen-type layout table, not from UIScreen bounds, so a
-        +// canvas/geometry change alone cannot enlarge them (and forcing the family
-        +// alone produced a narrow grid in the upstream vphone experiments).
-        +// Keep the canvas and the screen-type family untouched and scale the metrics
-        +// that the layout object returns, by boot-arg controlled percentages:
-        +//   ui-icon=110   (iconImageInfo.size + cornerRadius, percent)
-        +//   ui-label=115  (labelFont point size, percent)
-        +// The names are deliberately short: the board kernel command line is already
-        +// ~961 bytes and scripts/pack_ios27.py rejects anything >= 1000 bytes
-        +// (KernelSeed mailbox command-line capacity).
-        +// 0 or 100 disables a knob.  SpringBoardHome is resolved at runtime
-        +// (objc_lookUpClass/dlsym) so MarbleUI does not link against it.
-        +typedef struct {
-        +    CGSize size;
-        +    CGFloat cornerRadius;
-        +    CGFloat scale;
-        +} MarbleIconImageInfo;
-        +
-        +static int marbleIconScalePercent = -1;
-        +static int marbleLabelScalePercent = -1;
-        +static unsigned marbleIconMetricsState;
-        +static IMP marbleOriginalLayoutForIconLocation;
-        +static IMP marbleOriginalIconImageInfo;
-        +static IMP marbleOriginalLabelFont;
-        +static Class marbleLayoutClasses[32];
-        +static unsigned marbleLayoutClassCount;
-        +static bool marbleIconMetricsLogged;
-        +static bool marbleIconMetricsMeasured;
-        +
-        +static int marblePercentArgument(const char *key, int fallback)
-        +{
-        +    int value = fallback;
-        +    char bootargs[4096] = {};
-        +    size_t size = sizeof(bootargs) - 1;
-        +    if (!sysctlbyname("kern.bootargs", bootargs, &size, NULL, 0)) {
-        +        char *found = strstr(bootargs, key);
-        +        if (found) {
-        +            char *end = NULL;
-        +            long parsed = strtol(found + strlen(key), &end, 10);
-        +            if (end && end != found + strlen(key) && parsed >= 0 && parsed <= 200)
-        +                value = (int)parsed;
-        +        }
-        +    }
-        +    return value;
-        +}
-        +
-        +static int marbleIconScale(void)
-        +{
-        +    int value = __atomic_load_n(&marbleIconScalePercent, __ATOMIC_ACQUIRE);
-        +    if (value >= 0) return value;
-        +    value = marblePercentArgument("ui-icon=", 110);
-        +    __atomic_store_n(&marbleIconScalePercent, value, __ATOMIC_RELEASE);
-        +    return value;
-        +}
-        +
-        +static int marbleLabelScale(void)
-        +{
-        +    int value = __atomic_load_n(&marbleLabelScalePercent, __ATOMIC_ACQUIRE);
-        +    if (value >= 0) return value;
-        +    value = marblePercentArgument("ui-label=", 115);
-        +    __atomic_store_n(&marbleLabelScalePercent, value, __ATOMIC_RELEASE);
-        +    return value;
-        +}
-        +
-        +static id marbleScaledFont(id font, CGFloat factor)
-        +{
-        +    if (!font || factor <= 1.0) return font;
-        +    SEL descriptorSelector = sel_registerName("fontDescriptor");
-        +    SEL pointSizeSelector = sel_registerName("pointSize");
-        +    if (![font respondsToSelector:descriptorSelector] || ![font respondsToSelector:pointSizeSelector])
-        +        return font;
-        +    id descriptor = ((id (*)(id, SEL))objc_msgSend)(font, descriptorSelector);
-        +    CGFloat pointSize = ((CGFloat (*)(id, SEL))objc_msgSend)(font, pointSizeSelector);
-        +    if (!descriptor || pointSize <= 0) return font;
-        +    CGFloat scaledSize = pointSize * factor;
-        +    id scaledDescriptor = ((id (*)(id, SEL, CGFloat))objc_msgSend)(descriptor,
-        +        sel_registerName("fontDescriptorWithSize:"), scaledSize);
-        +    Class fontClass = objc_lookUpClass("UIFont");
-        +    if (!scaledDescriptor || !fontClass) return font;
-        +    id scaled = ((id (*)(id, SEL, id, CGFloat))objc_msgSend)((id)fontClass,
-        +        sel_registerName("fontWithDescriptor:size:"), scaledDescriptor, scaledSize);
-        +    return scaled ? scaled : font;
-        +}
-        +
-        +static MarbleIconImageInfo marbleIconImageInfo(id self, SEL command)
-        +{
-        +    MarbleIconImageInfo info = ((MarbleIconImageInfo (*)(id, SEL))marbleOriginalIconImageInfo)(self, command);
-        +    int percent = marbleIconScale();
-        +    if (percent > 100) {
-        +        CGFloat factor = percent / 100.0;
-        +        if (info.size.width > 0) info.size.width *= factor;
-        +        if (info.size.height > 0) info.size.height *= factor;
-        +        if (info.cornerRadius > 0) info.cornerRadius *= factor;
-        +    }
-        +    return info;
-        +}
-        +
-        +static id marbleLabelFont(id self, SEL command)
-        +{
-        +    id font = ((id (*)(id, SEL))marbleOriginalLabelFont)(self, command);
-        +    int percent = marbleLabelScale();
-        +    return percent > 100 ? marbleScaledFont(font, percent / 100.0) : font;
-        +}
-        +
-        +static void marbleLogMethods(const char *label, Class cls)
-        +{
-        +    unsigned count = 0;
-        +    Method *methods = cls ? class_copyMethodList(cls, &count) : NULL;
-        +    char buffer[1024] = {};
-        +    size_t used = 0;
-        +    for (unsigned i = 0; i < count; ++i) {
-        +        const char *name = sel_getName(method_getName(methods[i]));
-        +        if (!strstr(name, "icon") && !strstr(name, "Icon") && !strstr(name, "label") &&
-        +            !strstr(name, "Label") && !strstr(name, "font") && !strstr(name, "Font") &&
-        +            !strstr(name, "spacing") && !strstr(name, "Spacing") && !strstr(name, "image") &&
-        +            !strstr(name, "Image") && !strstr(name, "column") && !strstr(name, "Column")) continue;
-        +        size_t length = strlen(name);
-        +        if (used + length + 2 >= sizeof(buffer)) break;
-        +        if (used) buffer[used++] = ' ';
-        +        memcpy(buffer + used, name, length);
-        +        used += length;
-        +    }
-        +    free(methods);
-        +    NSLog(@"[MarbleGeometry] %s methods: %s", label, buffer);
-        +}
-        +
-        +static void marbleLogGeometry(id provider)
-        +{
-        +    if (marbleIconMetricsLogged) return;
-        +    marbleIconMetricsLogged = true;
-        +    Class screenClass = objc_lookUpClass("UIScreen");
-        +    id screen = screenClass ? ((id (*)(id, SEL))objc_msgSend)((id)screenClass, sel_registerName("mainScreen")) : nil;
-        +    if (screen) {
-        +        CGRect bounds = ((CGRect (*)(id, SEL))objc_msgSend)(screen, sel_registerName("bounds"));
-        +        CGRect native = ((CGRect (*)(id, SEL))objc_msgSend)(screen, sel_registerName("nativeBounds"));
-        +        CGFloat scale = ((CGFloat (*)(id, SEL))objc_msgSend)(screen, sel_registerName("scale"));
-        +        CGFloat nativeScale = ((CGFloat (*)(id, SEL))objc_msgSend)(screen, sel_registerName("nativeScale"));
-        +        SEL typeSelector = sel_registerName("_screenType");
-        +        NSInteger screenType = [screen respondsToSelector:typeSelector]
-        +            ? ((NSInteger (*)(id, SEL))objc_msgSend)(screen, typeSelector) : -1;
-        +        int32_t (*deviceType)(void) = (int32_t (*)(void))dlsym(RTLD_DEFAULT, "SBHScreenTypeForCurrentDevice");
-        +        long family = deviceType ? deviceType() : -1;
-        +        SEL familySelector = sel_registerName("currentDeviceScreenType");
-        +        long providerFamily = provider && [provider respondsToSelector:familySelector]
-        +            ? ((long (*)(id, SEL))objc_msgSend)(provider, familySelector) : -1;
-        +        NSLog(@"[MarbleGeometry] bounds=%.2fx%.2f native=%.0fx%.0f scale=%.3f nativeScale=%.3f screenType=%ld sbhDevice=%ld providerFamily=%ld",
-        +            bounds.size.width, bounds.size.height, native.size.width, native.size.height, scale, nativeScale,
-        +            (long)screenType, family, providerFamily);
-        +    }
-        +    NSLog(@"[MarbleGeometry] iconPercent=%d labelPercent=%d state=%u layoutClasses=%u",
-        +        marbleIconScale(), marbleLabelScale(), marbleIconMetricsState, marbleLayoutClassCount);
-        +}
-        +
-        +static void marbleInstallLayoutMetrics(id layout)
-        +{
-        +    if (!layout) return;
-        +    Class cls = object_getClass(layout);
-        +    for (unsigned i = 0; i < marbleLayoutClassCount; ++i)
-        +        if (marbleLayoutClasses[i] == cls) return;
-        +
-        +    Method icon = class_getInstanceMethod(cls, sel_registerName("iconImageInfo"));
-        +    Method label = class_getInstanceMethod(cls, sel_registerName("labelFont"));
-        +
-        +    static bool inspected;
-        +    if (!inspected) {
-        +        inspected = true;
-        +        char type[256] = {};
-        +        if (icon) method_getReturnType(icon, type, sizeof(type));
-        +        NSLog(@"[MarbleGeometry] layout class=%s iconImageInfo=%s return=%s labelFont=%s",
-        +            class_getName(cls), icon ? "yes" : "no", type, label ? "yes" : "no");
-        +        if (!icon || !label) {
-        +            marbleLogMethods(class_getName(cls), cls);
-        +            Class iconView = objc_lookUpClass("SBIconView");
-        +            if (iconView) marbleLogMethods("SBIconView", iconView);
-        +        }
-        +    }
-        +
-        +    if (icon && !marbleOriginalIconImageInfo) {
-        +        char type[256] = {};
-        +        method_getReturnType(icon, type, sizeof(type));
-        +        int doubles = 0;
-        +        for (const char *c = type; *c; ++c) if (*c == 'd') ++doubles;
-        +        // SBIconImageInfo = { CGSize size; double cornerRadius; double scale; } (32 bytes).
-        +        if (signature(icon, '{', 0, "") && strstr(type, "=dd}") && doubles == 4) {
-        +            marbleOriginalIconImageInfo = method_setImplementation(icon, (IMP)marbleIconImageInfo);
-        +            NSLog(@"[MarbleGeometry] hooked %s iconImageInfo", class_getName(cls));
-        +        } else {
-        +            NSLog(@"[MarbleGeometry] unsupported iconImageInfo encoding %s", type);
-        +        }
-        +    }
-        +    if (label && !marbleOriginalLabelFont && signature(label, '@', 0, "")) {
-        +        marbleOriginalLabelFont = method_setImplementation(label, (IMP)marbleLabelFont);
-        +        NSLog(@"[MarbleGeometry] hooked %s labelFont", class_getName(cls));
-        +    }
-        +    if (marbleLayoutClassCount < 32) marbleLayoutClasses[marbleLayoutClassCount++] = cls;
-        +
-        +    if (!marbleIconMetricsMeasured && (marbleOriginalIconImageInfo || marbleOriginalLabelFont)) {
-        +        marbleIconMetricsMeasured = true;
-        +        CGFloat width = 0, height = 0, corner = 0, infoScale = 0, pointSize = 0;
-        +        if (marbleOriginalIconImageInfo) {
-        +            MarbleIconImageInfo info = ((MarbleIconImageInfo (*)(id, SEL))marbleOriginalIconImageInfo)(layout,
-        +                sel_registerName("iconImageInfo"));
-        +            width = info.size.width; height = info.size.height; corner = info.cornerRadius; infoScale = info.scale;
-        +        }
-        +        if (marbleOriginalLabelFont) {
-        +            id font = ((id (*)(id, SEL))marbleOriginalLabelFont)(layout, sel_registerName("labelFont"));
-        +            if (font && [font respondsToSelector:sel_registerName("pointSize")])
-        +                pointSize = ((CGFloat (*)(id, SEL))objc_msgSend)(font, sel_registerName("pointSize"));
-        +        }
-        +        NSLog(@"[MarbleGeometry] original icon=%.2fx%.2f corner=%.2f scale=%.2f font=%.2f -> icon=%.2fx%.2f font=%.2f",
-        +            width, height, corner, infoScale, pointSize,
-        +            width * marbleIconScale() / 100.0, height * marbleIconScale() / 100.0,
-        +            pointSize * marbleLabelScale() / 100.0);
-        +    }
-        +}
-        +
-        +static id marbleLayoutForIconLocation(id self, SEL command, id location)
-        +{
-        +    id layout = ((id (*)(id, SEL, id))marbleOriginalLayoutForIconLocation)(self, command, location);
-        +    marbleLogGeometry(self);
-        +    marbleInstallLayoutMetrics(layout);
-        +    return layout;
-        +}
-        +
-        +static void installIconMetrics(void)
-        +{
-        +    if (strcmp(getprogname(), "SpringBoard")) return;
-        +    if (marbleIconScale() <= 100 && marbleLabelScale() <= 100) return;
-        +    unsigned expected = 0;
-        +    if (!__atomic_compare_exchange_n(&marbleIconMetricsState, &expected, 1u, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
-        +    Class provider = objc_lookUpClass("SBHDefaultIconListLayoutProvider");
-        +    Method method = provider ? class_getInstanceMethod(provider, sel_registerName("layoutForIconLocation:")) : NULL;
-        +    if (!signature(method, '@', 1, "@")) {
-        +        // SpringBoardHome may not be mapped yet; imageAdded() calls us again.
-        +        __atomic_store_n(&marbleIconMetricsState, 0u, __ATOMIC_RELEASE);
-        +        return;
-        +    }
-        +    marbleOriginalLayoutForIconLocation = method_setImplementation(method, (IMP)marbleLayoutForIconLocation);
-        +    __atomic_store_n(&marbleIconMetricsState, 2u, __ATOMIC_RELEASE);
-        +    NSLog(@"[MarbleGeometry] installed icon=%d%% label=%d%% provider=%p",
-        +        marbleIconScale(), marbleLabelScale(), provider);
-        +}
-         static void installNativeScreen(void)
-         {
-             marble_screen_geometry_install();
-        +    installIconMetrics();
-             for (unsigned i = 0; i < sizeof(visualBindings) / sizeof(visualBindings[0]); ++i) {
-                 struct VisualProviderBinding *binding = &visualBindings[i];
-                 if (binding->original) continue;
-        PATCH
-        grep -q 'standard_height_pixels = 2500' "$DEVICE/profiles/marble-display.toml"
-        grep -q "chosen\[0\]\['canvas-width'\]" "$DEVICE/scripts/pack_ios27.py"
-        grep -q 'installIconMetrics' "$DEVICE/package/MarblePhoneUI.m"
-        grep -q 'ui-icon=110' "$DEVICE/board.toml"
-        grep -q 'ui-label=115' "$DEVICE/board.toml"
-        python3 - "$DEVICE/board.toml" <<'PY'
-        import sys, tomllib
-        args = ' '.join(tomllib.load(open(sys.argv[1], 'rb'))['payload']['kernel_args'])
-        assert len(args) < 1000, 'kernel command line exceeds KernelSeed mailbox capacity: %d' % len(args)
-        print('board kernel_args length %d (< 1000; --boot-arg bluetooth=0 is same width)' % len(args))
+        python3 - "$DATA_GIB" "$DEVICE/profiles/storage.json" <<'PY'
+        import json, pathlib, sys
+        gib = int(sys.argv[1])
+        if gib != 64:
+            raise SystemExit('64 GiB Data required for the debug trial')
+        path = pathlib.Path(sys.argv[2])
+        spec = json.loads(path.read_text())
+        spec['data_logical_bytes'] = gib * (1024 ** 3)
+        path.write_text(json.dumps(spec, indent=2) + '\n')
+        print(f'selected data profile: {gib} GiB ({spec["data_logical_bytes"]} bytes)')
         PY
-        echo 'UI geometry-next applied (1125x2500 canvas request + 110%/115% SpringBoardHome icon/label metrics; short args ui-icon/ui-label)'
+        shasum -a 256 "$DEVICE/profiles/storage.json"
+    - name: Check out NativeMetal (pinned c311544)
+      uses: actions/checkout@v4
+      with:
+        repository: FoXLinne/NativeMetal
+        ref: c3115441c989448d3baae773109016e10b47c716
+        path: work/upstream/NativeMetal
+        fetch-depth: 1
+        persist-credentials: false
+    - name: Check out QcomBaseband (pinned dd0199c)
+      uses: actions/checkout@v4
+      with:
+        repository: UniXNU/QcomBaseband
+        ref: dd0199cf3300764ed52b23f4a47761f91fab21a2
+        path: work/upstream/QcomBaseband-marble
+        fetch-depth: 1
+        persist-credentials: false
+    - name: Check out unixnu-xigua (pinned cba129f)
+      uses: actions/checkout@v4
+      with:
+        repository: breezeczz/unixnu-xigua
+        ref: cba129f3219ab6786309a7ac3ab7e198966a869e
+        path: work/upstream/unixnu-xigua
+        fetch-depth: 1
+        persist-credentials: false
     - name: Check macOS SDK and AEA support
       run: |
         set -euo pipefail
@@ -679,1570 +338,501 @@ jobs:
         echo "iPhoneOS SDK: $sdk_version"
         [[ "$sdk_version" == "27.2" ]] || { echo "Xcode 27.2 iPhoneOS SDK required; found $sdk_version." >&2; exit 1; }
         python3 -c 'import sys; assert sys.version_info >= (3, 11), sys.version'
-    - name: Install build tools
+    - name: Install universal build tools
       run: |
         set -euo pipefail
-        brew install llvm lld blacktop/tap/ipsw dtc mtools lzfse meson ninja cmake make pkg-config glslang shaderc spirv-tools bison flex
+        brew install make llvm lld dtc mtools lzfse meson ninja bison flex cmake pkg-config zstd
         if [[ ! -e /opt/homebrew/opt/llvm ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix llvm)" /opt/homebrew/opt/llvm; fi
         if [[ ! -e /opt/homebrew/opt/lld ]]; then sudo mkdir -p /opt/homebrew/opt; sudo ln -s "$(brew --prefix lld)" /opt/homebrew/opt/lld; fi
-        echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
-        echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
-        echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
-        for formula in glslang shaderc spirv-tools bison flex; do
+        for formula in llvm lld bison flex zstd; do
           prefix="$(brew --prefix "$formula")"
           if [[ -d "$prefix/bin" ]]; then echo "$prefix/bin" >> "$GITHUB_PATH"; fi
         done
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o "$RUNNER_TEMP/rustup-init.sh"
-        sh "$RUNNER_TEMP/rustup-init.sh" -y --no-modify-path --default-toolchain none
-        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-    - name: Install pinned language dependencies
+        echo "$(brew --prefix make)/libexec/gnubin" >> "$GITHUB_PATH"
+    - name: Fetch pinned QcomIris sources
       run: |
+        export IRIS_DIR="$DEVICE/shared/sources/QcomIris"
         set -euo pipefail
-        python3 -m venv "$RUNNER_TEMP/ios27-venv"
-        echo "$RUNNER_TEMP/ios27-venv/bin" >> "$GITHUB_PATH"
-        "$RUNNER_TEMP/ios27-venv/bin/python" -m pip install --upgrade pip
-        "$RUNNER_TEMP/ios27-venv/bin/python" -m pip install -r "$DEVICE/ios27/source/scripts/requirements-adreno-compiler.txt"
-        rustup toolchain install 1.98.0 --profile minimal --component rust-src
-        rustup target add aarch64-apple-ios --toolchain 1.98.0
-    - name: Download existing kernel and GPU artifacts
-      env:
-        GH_TOKEN: ${{ github.token }}
-        GH_REPO: ${{ github.repository }}
-      run: |
-        set -euo pipefail
-        test -n "${{ inputs.build_run_id }}" || { echo 'build_run_id is required' >&2; exit 1; }
-        python3 - "${{ inputs.build_run_id }}" "$RUNNER_TEMP/ios27-reuse" <<'PY'
-        import json, os, pathlib, subprocess, sys
-        run, target = sys.argv[1].strip(), pathlib.Path(sys.argv[2])
-        if not run.isdigit():
-            raise SystemExit("build_run_id must be the numeric workflow run id")
-        repo = os.environ["GH_REPO"]
-        raw = subprocess.check_output(["gh", "api", f"repos/{repo}/actions/runs/{run}/artifacts"], text=True)
-        artifacts = json.loads(raw)["artifacts"]
-        names = [item["name"] for item in artifacts]
-        def pick(candidates):
-            for name in candidates:
-                for item in artifacts:
-                    if item["name"] == name:
-                        return item
-            raise SystemExit(f"missing artifact among {candidates}; available: {names}")
-        kernel = pick([f"marble-ios27-kernel-{run}", f"marble-ios27-kernel_only-{run}"])
-        gpu = pick([f"marble-ios27-gpu-{run}"])
-        for item, folder in ((kernel, target / "kernel"), (gpu, target / "gpu")):
-            folder.mkdir(parents=True, exist_ok=True)
-            subprocess.run(["gh", "run", "download", run, "-R", repo, "-n", item["name"], "-D", str(folder)], check=True)
-            print("downloaded", item["name"], "->", folder, flush=True)
-        PY
-    - name: Restore kernel and GPU payloads
-      run: |
-        set -euo pipefail
-        KERNEL_FILESET=$(find "$RUNNER_TEMP/ios27-reuse/kernel" -type f -name kernel.fileset.macho -print -quit)
-        test -n "$KERNEL_FILESET"
-        KERNEL_DIR=$(dirname "$KERNEL_FILESET")
-        test -s "$KERNEL_DIR/kernel.native.macho"
-        test -s "$KERNEL_DIR/kernel.fileset.json"
-        GPU_USERS=$(find "$RUNNER_TEMP/ios27-reuse/gpu" -type f -name userspace.json -print -quit)
-        test -n "$GPU_USERS"
-        GPU_DIR=$(dirname "$GPU_USERS")
-        PLUGIN_DIR=$(find "$RUNNER_TEMP/ios27-reuse/gpu" -type d -name adreno-metal-plugin27 -print -quit)
-        test -n "$PLUGIN_DIR"
-        mkdir -p "$OUTPUT/tree/build"
-        cp "$KERNEL_DIR/kernel.native.macho" "$KERNEL_DIR/kernel.fileset.macho" "$KERNEL_DIR/kernel.fileset.json" "$OUTPUT/"
-        rm -rf "$OUTPUT/gpu" "$OUTPUT/tree/build/adreno-metal-plugin27"
-        cp -R "$GPU_DIR" "$OUTPUT/gpu"
-        cp -R "$PLUGIN_DIR" "$OUTPUT/tree/build/adreno-metal-plugin27"
-        ls -la "$OUTPUT/kernel.fileset.macho" "$OUTPUT/gpu/metal.gpuaddon" "$OUTPUT/tree/build/adreno-metal-plugin27/trust.json"
-    - name: Prepare source tree and fetch target IPSW
-      run: |
-        set -euo pipefail
-        python3 "$DEVICE/scripts/ios27_migration.py" prepare --output "$OUTPUT"
-        python3 "$DEVICE/scripts/ios27_migration.py" fetch --output "$OUTPUT"
-        python3 "$DEVICE/scripts/ios27_migration.py" assets --output "$OUTPUT"
-    - name: Fetch and verify marble firmware
-      run: |
-        set -euo pipefail
-        FIRMWARE="$DEVICE/.cache/firmware/marble"
-        SOURCE_ROOT="$RUNNER_TEMP/marble-adsp-source"
-        mkdir -p "$SOURCE_ROOT" "$FIRMWARE"
-        commit="eb8f66daf42b856e5e1845848e2b42ea4eea2cdb"
-        base="https://raw.githubusercontent.com/iLtanaka/firmware-xiaomi-marble/$commit/marble"
-        curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.mdt" -o "$SOURCE_ROOT/adsp2.mdt"
-        for number in {0..24}; do
-          index="$(printf '%02d' "$number")"
-          curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.b$index" -o "$SOURCE_ROOT/adsp2.b$index"
-        done
-        curl --fail --location --retry 4 --retry-all-errors "$base/adsp2.b26" -o "$SOURCE_ROOT/adsp2.b26"
-        python3 - "$SOURCE_ROOT" "$FIRMWARE/adsp2.mbn" <<'PY'
-        import pathlib, struct, sys
-        source, output = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-        metadata = (source / 'adsp2.mdt').read_bytes()
-        if len(metadata) < 52 or metadata[:6] != b'\x7fELF\x01\x01':
-            raise SystemExit('Expected little-endian ELF32 adsp2.mdt')
-        offset = struct.unpack_from('<I', metadata, 28)[0]
-        stride, count = struct.unpack_from('<HH', metadata, 42)
-        if stride != 32 or not 0 < count <= 64 or offset + stride * count > len(metadata):
-            raise SystemExit('Invalid ADSP MDT program headers')
-        segments = []
-        for index in range(count):
-            header = struct.unpack_from('<8I', metadata, offset + stride * index)
-            start, size = header[1], header[4]
-            if not size:
+        python3 - "$IRIS_DIR" <<'PY'
+        from pathlib import Path
+        import hashlib, json, subprocess, sys, urllib.request
+        root = Path(sys.argv[1])
+        lock = json.loads((root/'tools/source-lock.json').read_text())['linux']
+        for name, digest in lock['files'].items():
+            target = root/'deps/linux'/name
+            if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
                 continue
-            data = (source / f'adsp2.b{index:02d}').read_bytes()
-            if len(data) != size or start + size > 0x3100000:
-                raise SystemExit(f'adsp2.b{index:02d} differs from MDT geometry')
-            segments.append((start, data))
-        if not segments:
-            raise SystemExit('No non-empty ADSP segments found')
-        image = bytearray(max(start + len(data) for start, data in segments))
-        for start, data in segments:
-            image[start:start + len(data)] = data
-        if image[:offset + stride * count] != metadata[:offset + stride * count]:
-            raise SystemExit('adsp2.b00 does not match the MDT headers')
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_bytes(image)
-        print(f'{output}: {len(image)} bytes')
+            if not target.resolve().is_relative_to((root/'deps/linux').resolve()):
+                raise SystemExit('Invalid QcomIris source name')
+            urls = (f"https://raw.githubusercontent.com/gregkh/linux/{lock['commit']}/{name}",
+                    f"{lock['url']}/plain/{name}?h={lock['ref']}")
+            for url in urls:
+                try:
+                    with urllib.request.urlopen(url, timeout=60) as stream:
+                        data = stream.read(4 << 20)
+                    if hashlib.sha256(data).hexdigest() == digest:
+                        target.parent.mkdir(exist_ok=True, parents=True)
+                        target.write_bytes(data)
+                        break
+                except OSError:
+                    continue
+            else:
+                raise SystemExit('Failed to obtain the pinned QcomIris source: ' + name)
+        subprocess.run([sys.executable,root/'tools/fetch-sources.py','--offline'],check=True)
         PY
-        python3 - "$FIRMWARE" <<'PY'
-        import hashlib, pathlib, sys, urllib.request
-        root = pathlib.Path(sys.argv[1])
-        # gmu/sqe come from the uvite vendor tree; zap.mbn from topaz, matching
-        # records/adreno725_firmware.json and records/adreno_zap.json pins.
-        files = [
-            ('gmu_gen70000.bin', '3b74d39ab530d83ec2b5ebde2d7aca5c5ce5284e',
-             'b2d3f0e2a98fd6259ab9ffef16df63265542e6cc9a970d53d476e823d432042a'),
-            ('a730_sqe.fw', '3b74d39ab530d83ec2b5ebde2d7aca5c5ce5284e',
-             'e67d1829f57fc8326d806234b932dc3b78e28a9940df34c70752f17d5f38b7aa'),
-            ('a730_zap.mbn', 'b3503b57d704fe38d76089bd5b2d9f68c76e25f9',
-             'f03e732d07046c01250998d7f1ee2a2fae3e3ae28872320cdd38334e60e9a10e'),
-        ]
-        for name, commit, expected in files:
-            target = root / name
-            url = ('https://raw.githubusercontent.com/adithya2306/'
-                   f'proprietary_vendor_xiaomi_marble/{commit}/proprietary/vendor/firmware/{name}')
-            if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest() != expected:
-                with urllib.request.urlopen(url, timeout=120) as response:
-                    target.write_bytes(response.read())
-            digest = hashlib.sha256(target.read_bytes()).hexdigest()
-            if digest != expected:
-                raise SystemExit(f'{name} SHA-256 mismatch: {digest}')
-            print(f'{target}: {target.stat().st_size} bytes {digest}')
-        PY
-        test -s "$FIRMWARE/adsp2.mbn"
-        shasum -a 256 "$FIRMWARE"/*
-    - name: Prepare WCN6855 Wi-Fi userspace sources
+    - name: Restore sdk and universal inputs
       run: |
         set -euo pipefail
-        WIFI="$DEVICE/ios27/sources/Ath12kWifi"
-        test -f "$WIFI/tools/prepare-supplicant.py"
-        # releng/15.1 advanced past the locked FreeBSD commit; seed the pinned
-        # shallow sparse checkout before fetch-sources.py verifies it.
-        python3 - "$WIFI/tools/source-lock.json" "$WIFI/deps/freebsd" <<'PY'
-        import json, pathlib, shutil, subprocess, sys
-        lock = json.loads(pathlib.Path(sys.argv[1]).read_text())['freebsd']
-        directory = pathlib.Path(sys.argv[2])
-        if not directory.exists():
-            directory.parent.mkdir(parents=True, exist_ok=True)
-            base = ['git', 'clone', '--quiet', '--no-checkout', '--filter=blob:none',
-                    '--sparse', '--branch', lock['ref']]
-            try:
-                subprocess.run(base + ['--shallow-since=2026-10-01T00:00:00Z',
-                                       lock['url'], str(directory)], check=True)
-            except subprocess.CalledProcessError:
-                shutil.rmtree(directory, ignore_errors=True)
-                subprocess.run(base + ['--depth=100', lock['url'], str(directory)], check=True)
-            subprocess.run(['git', '-C', str(directory), 'checkout', '--quiet',
-                            '--detach', lock['commit']], check=True)
-            subprocess.run(['git', '-C', str(directory), 'sparse-checkout', 'set', '--no-cone',
-                            *lock['paths']], check=True)
-        actual = subprocess.check_output(
-            ['git', '-C', str(directory), 'rev-parse', 'HEAD'], text=True).strip()
-        if actual != lock['commit']:
-            raise SystemExit(f"freebsd checkout differs: {actual}")
-        print('freebsd pinned source ready:', actual)
-        PY
-        if ! bash "$WIFI/tools/fetch-sources.sh" > "$OUTPUT/wifi-userspace-fetch.log" 2>&1; then
-          tail -n 200 "$OUTPUT/wifi-userspace-fetch.log"
-          exit 1
+        mkdir -p "$ROOT/inputs" "$WS/cache" "$ROOT/build"
+        tar -C "$ROOT/inputs" -xf "$RUNNER_TEMP/sdk-dl/sdk.tar"
+        rm -f "$RUNNER_TEMP/sdk-dl/sdk.tar"
+        tar -C "$ROOT/inputs" -xf "$RUNNER_TEMP/inputs-dl/inputs.tar"
+        cp "$RUNNER_TEMP/sdk-dl/inputs-sdk-report.json" "$ROOT/"
+        (cd "$RUNNER_TEMP/board-dl" && shasum -a 256 -c SHA256SUMS)
+        tar -C "$RUNNER_TEMP/board-dl/inputs" -cf - . | tar -C "$ROOT/inputs" -xf -
+        tar -C "$RUNNER_TEMP/board-dl/cache" -cf - . | tar -C "$WS/cache" -xf -
+        test -s "$ROOT/inputs/sdk/tree/build/xnu/ios-release-obj/RELEASE_ARM64_BCM2837/.LDFLAGS"
+        ls -la "$ROOT/inputs"
+    - name: Mount verified 24C101 system images
+      env:
+        IPSW_URL: ${{ secrets.IOS27_SYSTEM_ZIP_URL }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$ROOT/build"
+        if [[ -z "$IPSW_URL" ]]; then
+          if ! command -v ipsw >/dev/null; then brew install blacktop/tap/ipsw; fi
+          IPSW_URL=apple
         fi
-        tail -n 20 "$OUTPUT/wifi-userspace-fetch.log"
-    - name: Prepare Marble UEFI firmware host tools
+        python3 "$WS/ci/make_inputs_sys.py" --device "$DEVICE" --root "$ROOT" --ipsw "$IPSW_URL" \
+          --cache "$ROOT/build/sys-inputs-cache" --unique-chip-id "$CHIP_ID" --mounts-file "$ROOT/build/mounts.json"
+    - name: Prepare build workspace and verify inputs
       run: |
         set -euo pipefail
-        TOOLS="$GITHUB_WORKSPACE/tools/marble-build"
-        mkdir -p "$TOOLS/bin"
-        ln -sfn "$RUNNER_TEMP/ios27-venv" "$TOOLS/venv"
+        python3 - "$DATA_GIB" <<'PY'
+        import hashlib, json, pathlib, sys
+        root = pathlib.Path(__import__('os').environ['ROOT'])
+        ws = pathlib.Path(__import__('os').environ['WS'])
+        device = pathlib.Path(__import__('os').environ['DEVICE'])
+        expected_data_bytes = int(sys.argv[1]) * (1024 ** 3)
+        required = [
+            root/'inputs/sdk/tree/scripts/build-boot-runtime.py',
+            root/'inputs/sdk/xnu/bsd/kern/ubc_subr.c',
+            root/'inputs/sdk/sensor-work/registry/vendor.bin',
+            root/'inputs/sdk/marble-boot/obj/MarbleCpu.command.json',
+            root/'inputs/sdk/marble-boot/obj/MarbleExecutableDirectory27.command.json',
+            root/'inputs/sdk/marble-storage/generated/IOBlockStorageDevice.cpp',
+            root/'inputs/kernel/core.a',
+            root/'inputs/kernel/libMarbleBoot.a',
+            root/'inputs/kernel/libMarbleStorage.a',
+            root/'inputs/kernel/libMarbleGpu.a',
+            root/'inputs/kernel/libArmCpu.a',
+            root/'inputs/kernel/libArmDTPlatform.a',
+            root/'inputs/runtime/runtime.gpuaddon',
+            root/'inputs/runtime/owner.trustcache',
+            root/'inputs/runtime/report.json',
+            root/'inputs/board.json',
+            root/'inputs/identity.adt',
+            ws/'cache/marble-voice-local/packs/single.pack',
+            ws/'cache/device-identity/d37/DeviceTree.d37ap.raw.im4p',
+        ]
+        missing = [str(p) for p in required if not p.is_file()]
+        if missing:
+            raise SystemExit('missing build inputs:\n  ' + '\n  '.join(missing))
+        board = json.loads((root/'inputs/board.json').read_text())
+        if board.get('data_logical_bytes') != expected_data_bytes:
+            raise SystemExit(f"board data geometry {board.get('data_logical_bytes')} != selected {expected_data_bytes}")
+        storage = json.loads((device/'profiles/storage.json').read_text())
+        if storage.get('data_logical_bytes') != expected_data_bytes:
+            raise SystemExit(f"storage profile {storage.get('data_logical_bytes')} != selected {expected_data_bytes}")
+        profile_hash = hashlib.sha256((device/'profiles/storage.json').read_bytes()).hexdigest()
+        if board.get('storage_profile_sha256') != profile_hash:
+            raise SystemExit('board storage_profile_sha256 does not match selected profile')
+        ui = ws/'cache/device-identity/d37/DeviceTree.d37ap.raw.im4p'
+        if hashlib.sha256(ui.read_bytes()).hexdigest() != '6c219a2ec98063d0ffc2eebeb690ee261a7c2c5ce58408f697ffb245222723ac':
+            raise SystemExit('UI identity device tree sha256 mismatch')
+        sys.path.insert(0, str(device / 'scripts'))
+        from prepare_marble_voice import ROUTES
+        for route, (_, size, digest) in ROUTES.items():
+            file = ws / 'cache/marble-voice-local/packs' / (route + '.pack')
+            if file.stat().st_size != size or hashlib.sha256(file.read_bytes()).hexdigest() != digest:
+                raise SystemExit(f'Invalid voice pack: {route}')
+        print(f'all required inputs present; data profile {expected_data_bytes} bytes; storage sha256 {profile_hash}')
+        PY
+    - name: Build and prelink the marble kernel
+      run: |
+        set -euo pipefail
+        cd "$DEVICE/scripts"
+        python3 - "$DEVICE" <<'PY'
+        import sys,hashlib,base64,zlib,subprocess
+        from pathlib import Path
+        root=Path(sys.argv[1])
+        sources={"package/MarbleButtonReports.h": "b309dc6649b9360598205bbef99ad17f2d689be34152de4e44051313eb612771", "package/NativeHomeInput.cpp": "09d3d28c27b461597a540919d7c28aa48f0d6c2d776429de82f417619130d834", "package/MarbleCpu.cpp": "0335dea2e2609505d32d600aaf41d61b75f9596e8304b04871a3d99f3649db1c", "package/MarbleCpuIdlePolicy.h": "da4ba4df56ee30cc53045461bd565a19b6e60d8ae0a7c1f40338e91bb129eb7d", "package/MarbleGmu.cpp": "ffb485936f59cfd241a9978546e83f57437f46f3f682a85479c1a55b8f675c8d", "scripts/pack_device.py": "4557d2ca0f88345cbe6a64600542041198b181a2fa865baad3a19335778d349f"}
+        for name,digest in sources.items():
+            if hashlib.sha256((root/name).read_bytes()).hexdigest()!=digest:
+                raise ValueError('Expected pinned 5b99cfbc source: '+name)
+        patch=zlib.decompress(base64.b64decode((
+            'eNqlXH1T4zjS/59PIbi6iUOckBdgWSDsMsPsDHUw8AzD3dXDQ7mcREm8OLbPsmHZPe6zP90tWZZsh2HrqNpJbEktqfvXr1K2'
+            '2+2ynRl/3InyMNzodDpsspP40wd/wXcu/XQS8ptlnGbXKReit9z4+WfW7bt91hm4e7vs5583Ojs77Ob67J/di2DKI8G75zMe'
+            'ZcE84Okhe39z1h12P4R+Dg3XfgYtG52/JKm/WPksjqYcnoJoGuYzzo5FNguirLc82ehsdESW5tOMyRX8jT+fBSIJ/Wf2x0aH'
+            'wV8OPfd3vYwB4fQf/gMXR2XDaAgNKf9XzkVWvJ/EccjCIHNhhA8kq92n8SNPPyz9aMEFG7O+OSyPptQwc6ZxJBoW9S7Oljxt'
+            'M9msloh/Kc/yNFJTsnfvGHXslc96+Ww81o3Fq3fvSkqaoNxV2V2/AWqwv7IBH+CdvbGi0Xyrtvqy0Xk5QtajQHka+GHwO5+B'
+            'lBiMYEGU5Bl7itMHFsZx0mNfOFBgT0G2XMYhdEuZeI6gp4BRzGefz88Yny14j+idMhFEC9hyHsGcsxDoZn7Cpn5U7Ajm4UAE'
+            'EOCnz+wmSaH/+9hPZ8yfZkEc9SqQKEFZ8JtH+YqdUmf2B/sC9Fx2EU8fXIbcZC9qmyLzs2AqRcV/S1JYkggWEaxoxkGWlyj9'
+            'g37/u71X/m9nPAyACXLMrh6jsRn6IvsIPEA8uWzCF7Bd+uqnKz47zQyc1SAVREEGIvjjxQQi8GsWzECNYOTcDwXsMOHwKlqU'
+            'LwTnUfFkjp3JxQKINeaByXHqljqw8sWDWy4f9r5KLoVbX1ziRzx0a+C0Nq/nuxRtUyWkjtCSBE/8VO5mk5b9738zR83KTsYl'
+            '/wDGxetu+RZ6KJG1j0r6av+AFW68NUShKBmNFR4aLcGcOcQl1Jw+rgN5hA9Da1O0MUM4emcwgpjVs6xO8VdAor4kmlxCANqJ'
+            'hNH6wjiss7oA0LNL7os85aSxCSmHn9GDiPN0CuiYgBIvQC62hrE52f4KMRifgLBQ9zOePsJK/Dl8ge4in06BOIwiPQcrlz73'
+            '2FkaJ7iVUFmLXmU7Ji+HJi+JsSX7DGmDiCWPGkyhiTDsWIyB4WZLVzccjytK20S0xJmcGAgP+zYAZcMxqTy2KDn1SjdB8mrX'
+            'EGJjrYLQ4q+0DcYuKv1e1iOviuCXmjNSKyitPn4ouwkmLki5o5U4ip9eMQDKKIXcT629oqQ3i42CThMVdqy3pl919atjrcrF'
+            'MtGAv1lHN2kRTYRPtFnvsBHIC7psrhdY89zqbTEMHetP5FrYIfkWy4F2IZ7yKxHU+zzL4ugrT8BnYRDVFGVV+2CgNXAHFGkN'
+            'RhhpsT8baTEr0mKNkZZ+uVUP9rY2mOVzzSWCvFnpuKyW7Yj/hvjFgDLJ0qMN2zFkwYqTMkn3x6wwTJqE9W6RBKWdoqYJTiUL'
+            'ojzOxaUwyBI+k/iJp2fxU3QDW+Wm9+OPAYwowzZm+Sjp7nVvpAKkBzk7PmaDow1WQYdDS3/H/lPQhe80qM02aUU2ML5AXPHI'
+            'P8crfk62cpokFVg09UBQDAfuPuvAv4MhoaIqQcWqX7gP6+JSjKXoH3ga7UxDAC+Kvza4gsKt7wGkA6IGimzrwxZaAPX0GIew'
+            'eAz3SrniWG8Vo5nxJqEfQaRhv8RQS9wNd++PmumQoNUQ8QzyWXki5DxRQ9bOKYIZf+DPnowjxR30Rk0iA+GykCLEJ9BiCJ0e'
+            'giThM1DjOmNIBheoV9NnYqmx8cc4mLGIxOUtg5lH3s+LJxDIP2K8pUJGFxYGkcprI9Hge9Mlnz4kMfR2zq8gEn8EdWfbMJKk'
+            'v9tHwXeGu/vu7gEBAP/Or97n8zlPL/kqTp/PuJimQZKBr91OSZaytaaU51dkxrYhBM85fa32aIAFkySFpaNGPC70V9Xj/Oob'
+            '6Hz68RGM0g0FImwbrHg48e0JzYi7UbUdy80YFmX6INw5ZRIgHsNye54vVp6ngeRsrVLB/goh+DTKHqeZx8P+FljxrXG65RCZ'
+            'dvutw+fpv6zhen6LhLIOuhE8B82zo99sD/rglzpMzv/Xkgw1lP1gnr7ttBWrakZyJj9vIj8BWWROQ/zt51lM4/kYNpnFq2Dq'
+            'hbE/8yLnndIblE4YLJaZ0sz+vQsMOf12dXn+wTv98D+3518/mjs1AnvKLvlsLWnbDNSIbo7RTzemF4ZkXqMsVzzYu2+mXpfP'
+            'H+sI2pZm1ESwIRF6K08Hb6S3uTJN+7l4j5xz2q4S4XiEceimYvufWI/Nrv2m1bw0Yo4MFxmqb37iXN1cTX7lECdsg5vlkFI2'
+            'abyFQsLftuDhHAzA1c3Zc+TD8j5AluZU/J7LiGa7GvHh2CJgM9qkRcP/HOzRPdGmrY5VWoR0C2PZuTRdPRUK2+bHralWhdmS'
+            'DNJ8pERmU75IC4fK/VnDax3pt2s7uY3C7+wFuaE2Ma7a4sND6l1NRDqdNb5xcH/UtB8I2ASEJB/CAOQpnAcr0MAZLmWHdj1H'
+            'fX11GD2/fXXD6urAjX+D5HYGCKFiE/PDFDj8XBSVuKwePQYZpKcXHCQOLZDHUhRZIyVDPJkSIOgocf5wfbtzMYJkzQcvjstw'
+            'GQdU476iGHIf5AiFD6L3pzmHu1/PubVsGN1rlSyjXAU5XQZa+Rmo56zMl1hVeyfk08UHlQLRu22EO8QnlaJQ2wyOLdWVBL0p'
+            'KO5xRXHZ9omjyLWPqsMl8isEmnKJE4iBLiFWiKcOVhbjuVPv1W6bE5B1kPRh3UUUqHZLUZaKNO9h+mKbzsP51VeyJV9iGUO1'
+            'jwrjUvBZuguk2z0xk5iVP116/kTEYZ5xD1scGix7qowGPyy3I1sJiZjrV+1KQ99KkmNbJoMBr5pAVjOi2lxhamzbJT/BtNtR'
+            'zLRQ8H0LBc2/pJyr0eCqpPi2C2qavxTXQm6Oac1od+gOftBhbbV+pMATxwgdHRwfHi54dn35FV6fxSs/iBxM5eEJd0KG4BZC'
+            '8VPapZMtA+GyrRtQKomhLZMrhlo1sLPR/hZrKyLaxrIPdjCci6pmtN+g5FahpwyxIH0ZGwTL6m7Np7iYjkscqq8mctxXw6x1'
+            'f5KOrALZOGw3LLvgDMzsQwoeYmwQ5zbILSmnK3SShheV8+G/jdytigAcOc/ULJc3Tt3vFMWm8Vjr/Y2sabbX82OtrPpNsqIj'
+            'CbTjdbGPqyWsiuV/44gKTgvBT+NVEnLwfWiF1lq/fbR+5ZA8yo5eUe5GCyJ7kY5H5DMKDSc5qXx1tL+Her07OMBalqnXZIDQ'
+            'WlLdjnLmizhOwBzNZkbg6FAXKqLUZFU1SFc3N/6cf+Uh9wX/cntxoQajLfp8fnbGpbUQWZw4SRo/ghxTbYcsR1kpnRbAGtcD'
+            '28PDrPJGmpgiOK6Gajrxpcrxuk1rY7I5btp15/Vd69FWIbh0wUWsIEvQpVbLQkQBFtAhgDrkGXak4DLcX7s+rqH0MXT7JX/l'
+            'bASKH0buDwCKUd/90cLEuhWoEoFb1AqqjqzEJ3j8ZoNdiZCO1gLc5BTSVvijj9csmO0DXrF5FnUNAcSDVauBZ2NbBlTSPJLl'
+            'erD1JHNVl9GCWbOkPywiEOQ88kbIHb2KqDXs+Q7xQg/Xa+iLGcCsV9YNBeamMvuHJD+fhfw6DgMs0jWW2at9qMw+PHBHrIMf'
+            'g30Ljwq54egSsI0mCIu7eg1Mn5efsk/XtxBWZ5zOtBOeigA8NVjVIKQ0gkriqD8yae4xxIOZYCwDvBoBpOZpvKIGPLJkhSYx'
+            'kU9WgRB4SCMzFLzIgAciigYjGw6wiaPwWR66Y2pkDCtD1kDgGZ4sK8Ei4gcOWU1E5/noPPwUj+djoko1KSA3hdUIVWn6lOTA'
+            'xc+w4NptDKLlyUNumCvNPFXMT/IJMPzQOI+W6ujQd/gHkzW3Qsh4juIn82TaRxf3jep1tYMnRYzCWSIjA1tziG3wreFqByBq'
+            '+obA1puiL0flxmBRRw0HbPBanUdiN1BjfNEtno/N1bNttvvd0yNgdsPxgN1GVnVIx0X4MSAUV0ups8e5uCknd+nFBcBMvpTP'
+            '1+r4ArXk7gAiG7vMeDEq1Qf0Qn6pdoJVnSEp2Wumvx7hJQ6jn4Gkhfy0y+Pg3teW9adJ7okpBB8RuAvI/TO52LVHBtg/gKV7'
+            'lObjoYFrNoUj1YBUut87f4DVeoQzT8L4DUcW1SGu2YC67pGuZl4uYBsva48JGuqSHoTg82CRp5yyeDSS0q5BTgVudtAfVNws'
+            'Aj0cnT76QYi3EtpgDLKL0Q3WEh20dVGwylcuOex27aSrNMEFqXXVxfqWa9VFOhvTOmzkN0qLx/8F7bLQa5T7kNM3xOhxYSh+'
+            'Yq9NYoumaQtlXR6ZoYDcK+0bmbZyXhdtWUUV7dzaYMOTL/DoEisEWot6WcBTB7h2zIZo26otg7Utw6YWcm61uERNXAuxjYGQ'
+            'oPAMaDZbrU+r9VaraEOQ7g5GMkHAkBBBCo1se0beH9ZEXKCiXvEgGYtW6GOE6J2VdynkrSJwYIJjba3abt/MkvUAKZNb1Lm6'
+            'y8TQEHRD3YUTtA7B4jk53U88+oF9urxl/7xik1w8Fx64p0/NwbydTR/xghptdCg3Otx1R2WUcbPk0UJ1JAWUJX0lja98AXEE'
+            'RBMsA30UaVxkaYUxBLRdTmGDN58/fvnkQRDiffv88evl6YX35erLRwVL3FiKKUeRGsobPV2JavYURLP4ScDLGcd8E6K28LnY'
+            '5V6/z1ZC0wETEEB0h0XPBCKCHkQ++Ml+zRGxfB6nnO4HEWEMhUSC1yV8dvbh7zfK8/UqQYMUGOlBca5fXLKjs5JrEEA8A9WT'
+            'Ha+5/2BebJNvpTKZ7yGY5sDJ2QXS+EecPjhroolpnqawoXo4IfVQ91v4iXT67IQAhDTBeEjvrl+U1kCx7KMOy9T9qWwJXosd'
+            '9LuDPeSt5j9w3Ad3AfYCdLTguSJCAMMIrseuMGjDkjed4st8jCNrOcSO+O/Kh6545TGMIU5MexahWyHDziVwBa9dkuvAo3B2'
+            'dX0NEFCXPdWFLzCYE0D1jC5+uhahFN9jAJonbAKhAJ78ZhCZ0kXOwY+9Ibv8/DvqBoaQiJPiTpxFZa+3hyyY8iBEWjSZYDz0'
+            'E8HlrLrcjgvDNWZ0d1YGwWbRvVTuAME3ZqOD8k6m9noGoPDqGR2clbiqPB1binV1Xb/zJxGi74Quf8eSNqo0+Q54vivJVatE'
+            'xTodWigkthAN2mOtye9ZhyboMjDwO/i1+ZpXBbUFL8cWzgHChtoBiq3GrtVYQ/Qp3fILEXrkA/DybxABXvBMUKUhoPtRnEEG'
+            'C2/ngHyF8p4tDlN3kfeoYid0/1ZercNnEAIoinxhM7DYGnQsvkJnyVb73aC/t9/v18RXQ8QxG2FN1nz33WuXNqQsXhlSsXZa'
+            'u/xnstsWVK0TAdOepshSq9i2j4koiFS5B19Bikr3gxzLw8ua3KoHigc0KG8CnyMf23b8V0JNB+boiHRgD640Xfnh4eEyzjKw'
+            'NA5RQg/q7LZd6RH3+ni1rbN7MHBHB1aE+lKbRQP6yQ+y0wUfQzhRBGroP4sjNWicWNUpI5rK4ny6NAdi8vMNX7aPJcb6pIhH'
+            'MrbVKJXuDCDlbGo7L+8adovnkzGBFgI5PAy8xcR/DO0dotp8SwI6yhuNf4Z+MymphmNGw2+FGnw8th678ulkYOyziVieLtC/'
+            'jyW7cLBi+fF4aDAJG+y7pNVbIOaF6FpQVtyMxi+KE1jpl5Pb9uYrz5XXimLElAwmEEroDdGvGnPhLxLAjQ320a+gS7VIJaQe'
+            'kIBS1BJxDjAHn+XPZnS4C7TR03YLK2YFLJXtrdRd67Hivs3k8WC/SfBlgQMNf7lqvPleEEQcSNbAW4WNktdtgJi6Q+S067b5'
+            'K6iaDMLwTjeBUZle5gsmYohqfSz/TPJUkOGmKynxQpYnRMU+awmZtkVdN3GMG76GimxKYcIybTP5ulrgZJqNm3r3CoqVGTTb'
+            '6lesTTPbeGhibaTffF+h6pXAHmt/iea33XDz/lxdFyyiFB0Lr4JZVwmgEjwXMQwLqlfly6nGMHezQ5FJGrG6YTk3D0EiY06s'
+            'CUsYYHmyRykOprkMgBKsIO9N3eL0mfTcrdEiM+BqoADzcZekiORrBWw2lNvzQfMId3gomMZhw08ArHv+9RgdQ/Os+ep8iaB+'
+            'w9mZPp1b2IWewZ687/lVTSURUHJElNc+G47iXkdtpRRe11WdFuDwZp8k09lxbWxzbyonjMuTUUfbaLT3erVvMdon42HtPoDW'
+            '9005BchB2jNguYoyBkcvtnf8kz4HRdu1NFJOgAzCrxT1jJV9O0rz6AtOLpdz6YuHcaPZqAGmmeoaevZpdZzqK7ssgObgeHTU'
+            '6QRt9Ax3wf0YtDPCT8xO8PMNBAb7ROGBJ1nTiIaoTB6U7e7/iBW8veGea1+KqCCv5PQx+Z12GRMCqvhMlqF+Klbl2FnNIRgZ'
+            'EwqNy+muc2SFrNxIjI2FyOurTUFGmYavG1D/NRnyHgSXnYy1NBGmWVc/Ho8HPw4LkP3kGC3t7f3h3s5geBiJCt4l1ZMIYls1'
+            'gdXFBI6BJ5LM3gHdV9kf7Ru1VS31skZ1mmKEV/xe4PqjR6YdS5eZ56eLyNmSZqsLZqsrh3XRem257J1FRR+vW2/1zaemqpi9'
+            'is0yadDrLMMyvc7OG9Yph+ESLQJ6idZbfSWkqTBXWUDJqXqFzvhdh6wOYjGGP2G9sCyKUfUsF/TrKerzk/rSPaEAh0Km7mBY'
+            '1CzlPXlB9UlP9uwlz6pouaaRSut7Byh+/FCHLfi38qNgjlUV4H307ET+ivdkXIVRqdPyvP/9MhzKe3KnM8jxYryYJC8HDg6k'
+            'C7hUNH4J+W8fW220JgwJYW1GPK8mcSjaGwWCMcXWk0LHlqdOCUK+8KfPnpj6wGcvpMuAokX9SzqHRmnfD8Db/d0Pc/4xTcGA'
+            'tTBOwB+L8JBuU0LgIphc+SX4+ZDCgAn9fLCIHkSe4Dl0q10U3SmGRlnAzpuvzrRcpptqd1TMRvv0ptVwa0l3XVS62i12Od9s'
+            'NU9Uij1QIZhytDuSgSkMvT+UA76zmXuvjwQUkUMjYa9x+1JNJO+gZlhxLrhfzHPIWqzDcMW9X+MgchTZtkIDnRtPeRjmoZ+y'
+            'YEXXJ5XkvOL9hv4RufnWSfGgesVddcakKILa5xisogRbxawk8rtW4j9jENm6v2vJZaKREK37tvyRyt4IrGJnCNoxHGrtgCTL'
+            'm/iCTwA6TpZy/PVyGs/yaeZCKBwLHtFvDJw4z3ZaeH3PK6DdmwRRq03FA2/yDDGbU+zan8/pZ3n0o/0wEJmTYkzt9F3W/w0y'
+            'ZvwYYFouuwOMBJmN3zLwPDMlUPyClU9Y0t3gXurVjMNi7loo2NY9GqZJCwf/Xx+g0S1IQe+7w3tCR5WYarZDHe158IAIBaZ2'
+            'o6brLXjmtFK+ACFPWq02iDoMsizkLXlOhjtRFMt99+RlC0fuU2LsL+xvAGJZF4YA31/w0kqo8B2sRbAIMOFNUo5WHi8s8+Kn'
+            '9hKksyB2aXNyZ1Ue1RhUCBeYVKLfUTLuJXHi6C7d6TJIIG6TO5u0Vv7jcATjYFmVCmsBDDl+GvvT5e/dgowcLo9bemimndbx'
+            'OXBv0G6/qm63gIAEdos1W+D9CpL5zIekxC8UX+2zYC7xQjUpC5uLCeoF4hSs1YJ3lRJ1oWEMGwFmaQXq0SmI09ZMQVNR0jGW'
+            '+kZUrbmj+F8iq/x1xqvoglnumqe5oynu3ZJ4w+LvccZyhtfldPNe/vxDAFwIunQpJU5iyETxh054U6pVrsuZk5aO/wh55JRz'
+            'tF+066vJpIY4Q744YUvFPfJ1V8grx2I8WE/ydeydq0q5JMgUwVL9WoVpSxJ0fIR/02YBny22Ur9X7RaRIMtV5CfgW/B/MQGO'
+            'eZo+J1ncXfpi2QUlWMYz9DD+ah50sXzQBc+ewYBVdwqkW+1DK4BGKgUTjNUeyusoA/qh6mj4Y/XmJ/05pDq9RTD1MW0lYA4A'
+            'mc3dQBrf6aEMne4F7x/jEATTC1YIe/Vg+ZDSSjUqI7yfSOKyGVrRRKkdT8J4gnd/gfWHNoLqMv8lSFdPfornduCpkIAKlgoU'
+            'ANBbRsGMaPeCCMCROd2BW2xSr6PYphIpnTvhD0YJJXRPSYGxNW61ERwodHkbqlEJ8HxNjjLCVTqM6j6K52gKVNpl2AnTKSY4'
+            '++Bif4T/BsN++9V48jZSW6b/dwqqlKr/4plgS8YNI8qmOqO9g0bIsJa61P7cgmAInVYX0oeMKrctt9Y5WAEevKkPfiHInqXQ'
+            'YWDxoj5ARjLQBRyKIx/QUqoARyz94d4+tM6CBZ5nlB2KJAmpa9a6VdffArF5ZMxw9XOFiC7E1QEeuddjWnuAWpwNVlmkehOx'
+            'ItjzuEy+gOYv8qdCrSWEdDjcy+g3U0bLEyYOs3jhQYxvj6oxT5GlSL20vMgR/VBnSbFe3EsxCoVL7qa+h3Xd8f/X0MQYRaa6'
+            'VMKdt/wdRi5/h11iXuBPAnhUPly6S3zVro8u8gS62IqSyeeURxQw0e8JoARCbFb2ScMwiyGLWodBT3BgZTOpjf8HyedWjQ=='
+        )))
+        if hashlib.sha256(patch).hexdigest()!='0bf6164d7e8b2854539981cb827ca9b1729e03261b90030161b147f89f1d31ab':raise ValueError('board patch digest')
+        for opts in (['--check'],[]):subprocess.run(['git','apply','--whitespace=error',*opts,'-'],input=patch,cwd=root,check=True)
+        print('Applied 24C101 side button, CPU, GPU and packer changes',hashlib.sha256(patch).hexdigest())
+        PY
+        python3 -u -c 'from build_device import kernel_build; kernel_build()' > "$ROOT/build/build.log" 2>&1 || {
+          tail -n 180 "$ROOT/build/build.log"; exit 1; }
+        python3 - <<'PY'
+        from pathlib import Path
+        import hashlib, json, os
+        root = Path(os.environ['ROOT'])
+        work = root/'build/kernel'
+        refdir = root/'inputs/sdk/tree/build/xnu/fileset-reference'
+        ref = refdir/'mach.release.bcm2837.unstripped.noctf'
+        info = json.loads((refdir/'reference-input.json').read_text())
+        report = json.loads((work/'kernel.fileset.json').read_text())
+        records = json.loads((work/'prelink/records/prelink-mapping.json').read_text())
+        def sha(path):
+            with path.open('rb') as stream:
+                return hashlib.file_digest(stream,'sha256').hexdigest()
+        for name,path in [('reference',ref), ('native',work/'kernel.native.macho'),
+                          ('kernelcache',root/'inputs/sdk/kernelcache.decompressed')]:
+            field = name+'_sha256'
+            actual = sha(path)
+            if records['inputs'][field] != actual:
+                raise SystemExit(f'Prelink used a different {name}')
+            if name == 'reference':
+                if info['sha256'] != actual or report.get(field) not in (None,actual):
+                    raise SystemExit('Fileset reference provenance changed')
+            elif report['inputs'][field] != actual:
+                raise SystemExit(f'Fileset input mismatch: {name}')
+        if (not report.get('mapping_complete') or not report.get('candidate_written') or
+                report.get('missing') or report.get('stubbed') or report.get('deferred_sites') or
+                report.get('allow_missing') or report.get('candidate_sha256') != sha(work/'kernel.fileset.macho')):
+            raise SystemExit('Refusing to export an incomplete or changed prelinked kernel')
+        print('Verified prelink inputs, reference and complete mapping',info['mode'])
+        PY
+        STAGE="$RUNNER_TEMP/kernel-export"
+        mkdir -p "$STAGE"
+        cp "$ROOT/build/kernel/kernel.release.macho" "$STAGE/kernel.macho"
+        cp "$ROOT/build/kernel/kernel.fileset.json" "$STAGE/"
+        git -C "$WS/work/upstream/NativeMetal" rev-parse HEAD > "$STAGE/NativeMetal.commit"
+        cd "$STAGE"
+        test -s kernel.macho
+        shasum -a 256 kernel.macho kernel.fileset.json NativeMetal.commit > SHA256SUMS
+        shasum -a 256 -c SHA256SUMS
+    - name: Upload test kernel
+      uses: actions/upload-artifact@v4
+      with:
+        name: marble-os27-kernel-${{ github.run_id }}
+        path: ${{ runner.temp }}/kernel-export/
+        if-no-files-found: error
+        retention-days: 7
+        overwrite: true
+    - name: Verify and restore signed userspace
+      run: |
+        set -euo pipefail
+        (cd "$RUNNER_TEMP/nm-dl" && shasum -a 256 -c SHA256SUMS)
+        mkdir -p "$ROOT/build/runtime"
+        cp "$RUNNER_TEMP/nm-dl/runtime/"* "$ROOT/build/runtime/"
+        cmp "$RUNNER_TEMP/nm-dl/NativeMetal.commit" "$RUNNER_TEMP/kernel-export/NativeMetal.commit"
+    - name: Prepare Marble UEFI host tools
+      run: |
+        set -euo pipefail
+        mkdir -p "$WS/tools/marble-build/bin" "$WS/tools/marble-build/venv"
+        python3 -m venv "$WS/tools/marble-build/venv"
+        "$WS/tools/marble-build/venv/bin/python" -m pip install --disable-pip-version-check -q --upgrade pip
+        "$WS/tools/marble-build/venv/bin/python" -m pip install --disable-pip-version-check -q \
+          -r "$DEVICE/firmware/source/pip-requirements.txt"
         LLVM="$(brew --prefix llvm)/bin"
         LLD="$(brew --prefix lld)/bin"
-        for tool in clang llvm-ar llvm-lib llvm-objcopy llvm-nm llvm-rc llvm-strip llvm-objdump lld-link ld.lld; do
-          if [[ -x "$LLVM/$tool" ]]; then
-            ln -sfn "$LLVM/$tool" "$TOOLS/bin/$tool"
-          elif [[ -x "$LLD/$tool" ]]; then
-            ln -sfn "$LLD/$tool" "$TOOLS/bin/$tool"
-          else
-            echo "missing LLVM tool: $tool" >&2
-            exit 1
-          fi
+        for t in clang llvm-ar llvm-lib llvm-objcopy llvm-nm llvm-rc llvm-strip llvm-objdump lld-link ld.lld; do
+          if [[ -x "$LLVM/$t" ]]; then ln -sfn "$LLVM/$t" "$WS/tools/marble-build/bin/$t"
+          elif [[ -x "$LLD/$t" ]]; then ln -sfn "$LLD/$t" "$WS/tools/marble-build/bin/$t"
+          else echo "missing tool $t" >&2; exit 1; fi
         done
-        "$RUNNER_TEMP/ios27-venv/bin/python" -m pip install --disable-pip-version-check -r "$DEVICE/firmware/source/pip-requirements.txt"
-        python3 "$DEVICE/scripts/prepare_firmware.py"
-        EDK="$DEVICE/firmware/Mu-Silicium/Mu_Basecore"
-        export PYTHON_COMMAND="$RUNNER_TEMP/ios27-venv/bin/python"
-        make -C "$EDK/BaseTools/Source/C" -j4
-        test -x "$EDK/BaseTools/Source/C/bin/GenFw"
-        ls "$TOOLS/bin"
-    - name: Build Marble UEFI platform firmware
+        cd "$DEVICE"
+        python3 scripts/prepare_firmware.py
+        test -d "$DEVICE/firmware/Mu-Silicium/Mu_Basecore/BaseTools"
+        set -euo pipefail
+        export PYTHON_COMMAND="$WS/tools/marble-build/venv/bin/python"
+        make -C "$DEVICE/firmware/Mu-Silicium/Mu_Basecore/BaseTools/Source/C" -j4
+        test -x "$DEVICE/firmware/Mu-Silicium/Mu_Basecore/BaseTools/Source/C/bin/GenFw"
+        ls -l "$WS/tools/marble-build/bin" | head -15
+    - name: Build Marble UEFI applications and platform firmware
       run: |
         set -euo pipefail
-        UEFI="$DEVICE/firmware/Mu-Silicium"
+        cd "$DEVICE"
+        OUT="$ROOT/build/firmware-apps"
+        rm -rf "$OUT"
+        "$WS/tools/marble-build/venv/bin/python" scripts/build_firmware.py "$OUT" > "$ROOT/build/firmware-apps.log" 2>&1 || {
+          tail -n 200 "$ROOT/build/firmware-apps.log"; exit 1; }
+        APP_DIR="$OUT/Build/MarbleBoot/RELEASE_CLANGPDB/AARCH64"
+        for name in UniXNU.efi DarwinBoot.efi MarbleBootstrap.efi; do
+          test -f "$APP_DIR/$name" || { echo "missing $APP_DIR/$name" >&2; exit 1; }
+        done
+        mkdir -p "$ROOT/inputs/firmware/uefi"
+        cp "$APP_DIR/UniXNU.efi" "$APP_DIR/DarwinBoot.efi" "$APP_DIR/MarbleBootstrap.efi" \
+          "$ROOT/inputs/firmware/uefi/"
+        UEFI="$ROOT/firmware/tree"
         EDK="$UEFI/Mu_Basecore"
         TOOLS="$EDK/BaseTools"
+        STACK="$OUT/firmware-stack"
         CONF="$RUNNER_TEMP/edk2-conf"
-        mkdir -p "$CONF" "$OUTPUT/logs"
-        for name in target tools_def build_rule; do
-          [[ -f "$CONF/$name.txt" ]] || cp "$TOOLS/Conf/$name.template" "$CONF/$name.txt"
-        done
-        export WORKSPACE="$UEFI"
-        export EDK_TOOLS_PATH="$TOOLS"
-        export CONF_PATH="$CONF"
-        export PYTHON_COMMAND="$RUNNER_TEMP/ios27-venv/bin/python"
+        mkdir -p "$CONF"
+        for name in target tools_def build_rule; do cp "$TOOLS/Conf/$name.template" "$CONF/$name.txt"; done
+        export WORKSPACE="$UEFI" EDK_TOOLS_PATH="$TOOLS" CONF_PATH="$CONF"
+        export PYTHON_COMMAND="$WS/tools/marble-build/venv/bin/python"
         export CLANG_BIN="$DEVICE/firmware/bin/"
-        export PACKAGES_PATH="$UEFI:$UEFI/Platforms/Xiaomi:$OUTPUT/tree/package:$OUTPUT/tree/drivers/DarwinBoot:$EDK:$UEFI/Common/Mu:$UEFI/Common/Mu_OEM_Sample:$UEFI/Silicon/Qualcomm:$UEFI/Silicon/Silicium:$UEFI/Silicium-ACPI:$UEFI/Silicium-ACPI/Platforms/Xiaomi:$UEFI/Silicium-ACPI/Silicon/Qualcomm"
-        export PATH="$RUNNER_TEMP/ios27-venv/bin:$TOOLS/BinWrappers/PosixLike:$TOOLS/Source/C/bin:$PATH"
+        export PACKAGES_PATH="$UEFI:$UEFI/Platforms/Xiaomi:$STACK/package:$STACK/drivers/DarwinBoot:$EDK:$UEFI/Common/Mu:$UEFI/Common/Mu_OEM_Sample:$UEFI/Silicon/Qualcomm:$UEFI/Silicon/Silicium:$UEFI/Silicium-ACPI:$UEFI/Silicium-ACPI/Platforms/Xiaomi:$UEFI/Silicium-ACPI/Silicon/Qualcomm"
+        export PATH="$WS/tools/marble-build/venv/bin:$TOOLS/BinWrappers/PosixLike:$TOOLS/Source/C/bin:$PATH"
         cd "$UEFI"
-        if ! build -p Platforms/Xiaomi/marblePkg/marble.dsc -a AARCH64 -b RELEASE -t CLANGPDB -n 8 \
-            -D FD_BASE=0xA7100000 -D FD_SIZE=0x300000 -D FD_BLOCKS=0x300 \
-            -D DEVICE_MODEL=marble -D MEMORY_PROTECTION=TRUE -D SHIP_MODE=FALSE \
-            -D BUILDID_STRING=marble -D ENABLE_SECUREBOOT=0 > "$OUTPUT/logs/firmware-platform.log" 2>&1; then
-          tail -n 120 "$OUTPUT/logs/firmware-platform.log"
-          exit 1
-        fi
+        build -p Platforms/Xiaomi/marblePkg/marble.dsc -a AARCH64 -b RELEASE -t CLANGPDB -n 8 \
+          -D FD_BASE=0xA7100000 -D FD_SIZE=0x300000 -D FD_BLOCKS=0x300 \
+          -D DEVICE_MODEL=marble -D MEMORY_PROTECTION=TRUE -D SHIP_MODE=FALSE \
+          -D BUILDID_STRING=marble -D ENABLE_SECUREBOOT=0 > "$ROOT/build/firmware-platform.log" 2>&1 || {
+          tail -n 200 "$ROOT/build/firmware-platform.log"; exit 1; }
         FD="$UEFI/Build/marblePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd"
-        test -s "$FD"
-        bytes="$(wc -c < "$FD" | tr -d ' ')"
-        if [[ "$bytes" != "3145728" ]]; then
-          echo "unexpected marble UEFI FD size: $bytes (expected 3145728)" >&2
-          exit 1
-        fi
-        echo "marble platform firmware FD ready: $FD ($bytes bytes)"
-    - name: Preflight Marble UEFI and boot image assembly
-      run: |
-        set -euo pipefail
-        PRE="$RUNNER_TEMP/ios27-uefi-preflight"
-        rm -rf "$PRE"
-        mkdir -p "$PRE"
-        python3 - "$DEVICE" "$OUTPUT" "$PRE" <<'PY'
-        import pathlib, struct, sys
-        device, output, pre = map(pathlib.Path, sys.argv[1:4])
-        sys.path.insert(0, str(device / 'scripts'))
-        import build_pac_uefi as uefi
-        platform = device / 'firmware'
-        fd = platform / 'Mu-Silicium/Build/marblePkg/RELEASE_CLANGPDB/FV/SILICIUM_UEFI.fd'
-        if not fd.is_file() or fd.stat().st_size != 0x300000:
-            raise SystemExit(f'platform firmware FD missing or wrong size: {fd}')
-        binaries = uefi.build_applications(pre / 'firmware', platform, output / 'tree')
-        missing = [name for name in ('UniXNU.efi', 'MarbleBootstrap.efi', 'DarwinBoot.efi')
-                   if not (binaries / name).is_file()]
-        if missing:
-            raise SystemExit('missing UEFI binaries: ' + ', '.join(missing))
-        body = (b''.join(struct.pack('<16sII', name.encode(), len(data), 0) + data + bytes(-len(data) % 16)
-                         for name, data in (('loader.efi', b'preflight'), ('root.stage', b'1'), ('volume.img', b'7386601950656f63')))
-                + bytes(24))
-        payload = struct.pack('<II', 0x50554e58, len(body)) + body
-        image = uefi.pack_boot_image(pre, platform, payload, 'preflight_boot.img')
-        if not image.is_file() or image.stat().st_size <= 0:
-            raise SystemExit('preflight boot image was not written')
-        print('preflight OK:', image, image.stat().st_size)
-        PY
-
-    - name: Prepare optional private device inputs
+        test -f "$FD"
+        size="$(wc -c < "$FD" | tr -d ' ')"
+        test "$size" = 3145728 || { echo "unexpected SILICIUM_UEFI.fd size $size" >&2; exit 1; }
+        cp "$FD" "$ROOT/inputs/firmware/uefi/SILICIUM_UEFI.fd"
+        echo "UEFI apps + platform FD ready ($size bytes)"
+        ls -la "$ROOT/inputs/firmware/uefi"
+    - name: Pack test image from the exported kernel and userspace
       env:
-        IOS27_PRIVATE_INPUTS_URL: ${{ secrets.IOS27_PRIVATE_INPUTS_URL }}
-        IOS27_PRIVATE_INPUTS_TOKEN: ${{ secrets.IOS27_PRIVATE_INPUTS_TOKEN }}
-        DATA_SEED_SOURCE: ${{ inputs.data_seed_source }}
+        MARBLE_PROFILE: debug
       run: |
         set -euo pipefail
-        DATA_SEED_SOURCE="${DATA_SEED_SOURCE:-os_skeleton}"
-        PRIVATE="$RUNNER_TEMP/ios27-private-inputs"
-        mkdir -p "$PRIVATE/data"
-        if [[ -z "${IOS27_PRIVATE_INPUTS_URL:-}" ]]; then
-          echo 'IOS27_PRIVATE_INPUTS_URL not set; private firmware/DSP/identity inputs are absent.'
-          if [[ "$DATA_SEED_SOURCE" == "private" ]]; then
-            echo 'data_seed_source=private requires IOS27_PRIVATE_INPUTS_URL with data/Data.rdisk and data/seed.json.' >&2
-            exit 1
-          fi
-          exit 0
-        fi
-        archive="$RUNNER_TEMP/ios27-private-inputs.tar.gz"
-        if [[ -n "$IOS27_PRIVATE_INPUTS_TOKEN" ]]; then
-          curl --fail --location --retry 4 --retry-all-errors -H "Authorization: Bearer $IOS27_PRIVATE_INPUTS_TOKEN" "$IOS27_PRIVATE_INPUTS_URL" -o "$archive"
-        else
-          curl --fail --location --retry 4 --retry-all-errors "$IOS27_PRIVATE_INPUTS_URL" -o "$archive"
-        fi
-        python3 - "$archive" "$PRIVATE" <<'PY'
-        import os, pathlib, sys, tarfile
-        archive, root = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]).resolve()
-        root.mkdir(parents=True, exist_ok=True)
-        with tarfile.open(archive, 'r:gz') as bundle:
-            members = bundle.getmembers()
-            for item in members:
-                if not (root / item.name).resolve().is_relative_to(root) or not (item.isfile() or item.isdir()):
-                    raise SystemExit(f'Unsafe bundle member: {item.name}')
-            bundle.extractall(root, members=members)
-        if os.environ.get('DATA_SEED_SOURCE') == 'private':
-            required = ('data/Data.rdisk', 'data/seed.json')
-            missing = [name for name in required if not (root / name).is_file()]
-            if missing: raise SystemExit('Missing inputs: ' + ', '.join(missing))
-        else:
-            # Just log what the optional bundle carries; the Data seed is generated below.
-            print('Private bundle present:', ', '.join(sorted(p.name for p in root.iterdir())))
-        PY
-    - name: Write Marble Data seed generator
-      run: |
-        set -euo pipefail
-        cat > "$RUNNER_TEMP/make-marble-data-seed.py" <<'SEED_PY'
-        #!/usr/bin/env python3
-        """Build the first-install APFS Data seed for Marble iOS 27.2 (24B119) without hdiutil.
-
-        Upstream's ios27/source/scripts/make-data-seed.py --skip-setup --gib 64 creates the
-        installation Data volume from the mounted OS volume's private/var tree with hdiutil and
-        the macOS APFS implementation.  CI has no writable APFS device, so this script does the
-        same thing with the repository's deterministic APFS image builder (scripts/mkapfs.py)
-        and DarwinBoot's DBRDISK1 packer (packed_ramdisk.py):
-
-          1. Materialise <os_mount>/private/var as a staging tree.  Staging IS the Data volume
-             root: its contents land at /private/var once the seed is mounted, so staging/mobile
-             becomes /private/var/mobile.  (Staging private/var/... would produce the broken
-             /private/var/private/var/... layout.)
-          2. Add the same directories and --skip-setup binary plists as upstream
-             make-data-seed.py, keeping the real skeleton's file contents, modes and symlinks;
-             staged_system_apps is excluded and /private/var/tmp is forced to 1777.  Directory
-             and file modes come from the mounted OS tree (macOS shows the real APFS modes);
-             symlink modes are recorded as 0755 (the OS volume's value) on every platform.
-          3. Record ownership in an mkapfs manifest.  Entries copied from the OS volume keep the
-             real owner/group and permission bits of the mounted volume's private/var skeleton
-             (0:0, 501:501, daemon ids such as wireless 25:25, networkd 24:24, db/lockdown
-             213:213, mobile/Library/ExternalAccessory 501:286, run 0:1), exactly as upstream's
-             copy preserves them.  The runner is not root, so the manifest - not the staging
-             tree - carries uid/gid.  Entries this script creates (the directories upstream
-             mkdir -p adds and the --skip-setup plists) are 501:501 for mobile/** and
-             containers/**, 0:0 otherwise, 0755 for directories, 0644 for plists; tmp stays
-             1777.  Upstream's `hdiutil attach -owners off` gives the desktop user 501 to the
-             freshly created entries (cross-device lessons in deliverables/cross-device-notes.md:
-             nuwa 99:99->501:501, elish root:root->501:501).
-          3b. --source-meta FILE is a WSL-test-only override.  os-private-var-meta.tsv records
-             the DMG's 7z -slt owner/mode for the 245 skeleton entries because 7z extraction
-             loses them (umask 022, dropped sticky bit, root-owned files).  CI never passes it:
-             there lstat() of the mounted read-only OS volume is the real device authority.
-          4. Build a sparse raw image with mkapfs.py in a scratch directory, pinning volume 0's
-             UUID to the identity recorded in profiles/marble-storage-24B119.json and adjusting
-             --slack until the container is exactly data_logical_bytes long.
-          5. Pack it with packed_ramdisk.pack() to <output_dir>/Data.rdisk and write seed.json.
-             seed.json "sha256" is the SHA-256 of the encoded Data.rdisk bytes, which is what
-             scripts/pack_ios27.py and scripts/root_control.py verify; the DBRDISK1 logical
-             identity from packed_ramdisk.inspect() is stored separately as "logical_sha256".
-
-        Only the Python standard library plus those two repository modules is required.  Nothing
-        outside <output_dir> and a temporary work directory is written.
-
-        Usage:
-          python3 gen_data_seed.py <os_mount> <output_dir> --build 24B119 --gib 64 \
-              [--mkapfs PATH] [--packed-ramdisk-dir PATH] [--profile PATH] \
-              [--work-dir DIR] [--source-meta FILE] [--force] [--keep-work]
-
-        <os_mount> is the mounted 24B119 OS volume (the directory containing sbin/launchd and
-        private/var); a private/var-only extracted tree also works.  --mkapfs and
-        --packed-ramdisk-dir fall back to MARBLE_MKAPFS / MARBLE_PACKED_RAMDISK_DIR and then to
-        paths relative to the script and the current directory (repo checkout layout).
-        """
-
-        from __future__ import annotations
-
-        import argparse
-        import hashlib
-        import importlib.util
-        import json
+        cd "$DEVICE/scripts"
+        export MARBLE_OUTPUT="$ROOT"
+        export PATH="$HOME/.cargo/bin:$PATH"
+        python3 -u - >> "$ROOT/build/build.log" 2>&1 <<'PY' || { tail -n 250 "$ROOT/build/build.log"; exit 1; }
+        import json, tomllib
+        from build_device import pack, runtime
+        from target import DEVICE, OUTPUT
+        meta = json.loads((runtime/'report.json').read_text())
+        if meta.get('appsync') is not False or len(meta['board_profiles']['files']) != 32:
+            raise SystemExit('Expected the 24C101 board services runtime')
+        # Select the Wi-Fi profile for this pack only. Restore the original file on failure.
+        path = DEVICE/'board.toml'
+        original = path.read_bytes()
+        args = tomllib.loads(original.decode())['payload']['kernel_args']
+        if args.count('appsync=1') != 1 or sum(a.startswith('appsync=') for a in args) != 1:
+            raise SystemExit('Unexpected AppSync boot selection')
+        args[args.index('appsync=1')] = 'appsync=0'
+        updated = original.replace(b'"appsync=1"', b'"appsync=0"')
+        if original.count(b'"appsync=1"') != 1 or tomllib.loads(updated.decode())['payload']['kernel_args'] != args:
+            raise SystemExit('Unable to select the board services boot arguments')
         import os
+        mode = os.environ['MARBLE_PROFILE']
+        if mode not in ('debug','native-panel','apple-usb'):
+            raise ValueError('Unknown board profile')
+        for token in ('marble-modem=1','marble-online=1','marble-ipa-stage=98'):
+            if args.count(token) != 1: raise ValueError(token)
+            args.remove(token)
+        old_jobs='sheng-disable-jobs=com.apple.fairplayd.H2,com.apple.lskdd'
+        args[args.index(old_jobs)]='sheng-disable-jobs=com.apple.CommCenter,org.unixnu.marble.cellular,com.apple.fairplayd.H2,com.apple.lskdd'
+        if mode!='debug':args[args.index('marble-native-services=0')]='marble-native-services=1'
+        if mode=='apple-usb':
+            args[args.index('cpus=7')]='cpus=8'
+            args[args.index('rootstage-runtime-usb=3')]='rootstage-runtime-usb=0'
+        if len(' '.join(args).encode())>=1000 or not {'marble-power=1','marble-sleep=1','sheng-vsync=120','sheng-vsync-fixed=1','appsync=0','marble-wifi-service=1'}.issubset(args):
+            raise ValueError('Unexpected boot argument size or policy')
+        if any(('watchdog' in token or 'rebuild-ls' in token) for token in args):
+            raise ValueError('Unexpected debug options')
+        begin=original.index(b'"kernel_args" = [')
+        end=original.index(b']',begin)+1
+        updated=original[:begin]+b'"kernel_args" = '+json.dumps(args).encode()+original[end:]
+        expected=tomllib.loads(original.decode())
+        expected['payload']['kernel_args']=args
+        if tomllib.loads(updated.decode())!=expected:
+            raise ValueError('Non-argument profile change')
+        try:
+            path.write_bytes(updated)
+            pack()
+        finally:
+            path.write_bytes(original)
+        if json.loads((OUTPUT/'image.json').read_text())['boot_args'] != ' '.join(args):
+            raise SystemExit('Boot arguments differ from the selected runtime')
+        PY
+        tail -n 30 "$ROOT/build/build.log"
+        ls -la "$ROOT/development"
+        python3 - "$ROOT/development/image.json" <<'PY'
+        import hashlib, json, os, sys
         from pathlib import Path
-        import plistlib
-        import re
-        import shutil
-        import stat
-        import struct
-        import subprocess
-        import sys
-        import tempfile
-        import time
-        import uuid
-
-        PAGE = 4096
-        DEFAULT_BUILD = '24B119'
-        DEFAULT_TARGET_BYTES = 68719476736
-        DEFAULT_VOLUME_UUID = '931BD214-5A94-47D4-828F-9B782A272D55'
-        VOLUME_NAME = 'Data'
-        MOBILE_UID = 501
-        MOBILE_GID = 501
-        # The old empty-seed workflow's starting point for --slack; only a guess, the loop below
-        # measures the real image and converges in a couple of mkapfs runs.
-        INITIAL_SLACK_GUESS = 29528
-        MAX_MKAPFS_ATTEMPTS = 24
-
-        # Same set and order as upstream ios27/source/scripts/make-data-seed.py --skip-setup.
-        SKIP_SETUP_DIRS = (
-            'keybags', 'mobile/tmp', 'tmp', 'run', 'containers/Bundle',
-            'containers/Data/System', 'containers/Shared/SystemGroup', 'containers/Temp',
-        )
-
-        # The exact upstream uuid helper in scripts/mkapfs.py (Container.uuid).  Only a private
-        # copy of mkapfs.py is patched so the Data volume UUID is an installation constant.
-        UUID_HELPER_OLD = (
-            '    def uuid(self, what):\n'
-            "        return hashlib.sha256((self.seed + what).encode()).digest()[:16]\n"
-        )
-        UUID_HELPER_NEW = (
-            '    def uuid(self, what):\n'
-            "        if what == 'volume 0':\n"
-            "            return bytes.fromhex('%(hex)s')\n"
-            "        return hashlib.sha256((self.seed + what).encode()).digest()[:16]\n"
-        )
-
-        MKAPFS_COUNTS_RE = re.compile(
-            r'volume 0 "Data": (\d+) files, (\d+) directories, (\d+) symbolic links, '
-            r'(\d+) blocks of data'
-        )
-        MKAPFS_TOTAL_RE = re.compile(r'blocks of 4096 bytes, (\d+) free')
-
-
-        def error(message):
-            print('error: ' + message, file=sys.stderr, flush=True)
-            raise SystemExit(1)
-
-
-        def note(message):
-            print('[data-seed] ' + message, file=sys.stderr, flush=True)
-
-
-        def script_directory():
-            try:
-                return Path(__file__).resolve().parent
-            except NameError:  # executed from a heredoc / exec without a __file__
-                return Path.cwd()
-
-
-        def sha256_file(path):
-            digest = hashlib.sha256()
-            with Path(path).open('rb') as stream:
-                for chunk in iter(lambda: stream.read(1 << 20), b''):
-                    digest.update(chunk)
-            return digest.hexdigest()
-
-
-        def first_file(candidates, what, hint):
-            for candidate in candidates:
-                candidate = Path(candidate).expanduser()
-                if candidate.is_file():
-                    return candidate.resolve()
-            error('cannot find %s; pass %s (or set MARBLE_%s). Tried:\n  %s' % (
-                what, hint, what.upper().replace('.PY', ''), '\n  '.join(str(c) for c in candidates)))
-
-
-        def resolve_mkapfs(explicit, base):
-            if explicit:
-                candidate = Path(explicit).expanduser()
-                if candidate.is_dir():
-                    candidate = candidate / 'mkapfs.py'
-                if not candidate.is_file():
-                    error('--mkapfs %s is not a file (or a directory containing mkapfs.py)' % explicit)
-                return candidate.resolve()
-            candidates = []
-            if os.environ.get('MARBLE_MKAPFS'):
-                candidates.append(Path(os.environ['MARBLE_MKAPFS']))
-            candidates += [
-                base / 'mkapfs.py',
-                base.parent / 'scripts' / 'mkapfs.py',
-                Path.cwd() / 'scripts' / 'mkapfs.py',
-                Path.cwd() / 'mkapfs.py',
-            ]
-            return first_file(candidates, 'mkapfs.py', '--mkapfs PATH')
-
-
-        def resolve_packed_ramdisk(explicit, base):
-            candidates = []
-            if os.environ.get('MARBLE_PACKED_RAMDISK_DIR'):
-                candidates.append(Path(os.environ['MARBLE_PACKED_RAMDISK_DIR']))
-            candidates += [
-                base / 'packed_ramdisk.py',
-                base / 'Test' / 'packed_ramdisk.py',
-                base / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
-                base.parent / 'packed_ramdisk.py',
-                base.parent / 'Test' / 'packed_ramdisk.py',
-                base.parent / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
-                base.parent / 'ios27' / 'sources' / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
-                base.parent / 'ios27' / 'source' / 'drivers' / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
-                base.parent / 'drivers' / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
-                Path.cwd() / 'packed_ramdisk.py',
-                Path.cwd() / 'ios27' / 'sources' / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
-                Path.cwd() / 'ios27' / 'source' / 'drivers' / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
-                Path.cwd() / 'drivers' / 'DarwinBoot' / 'Test' / 'packed_ramdisk.py',
-            ]
-            if explicit:
-                candidate = Path(explicit).expanduser()
-                if candidate.is_dir():
-                    for sub in (candidate / 'packed_ramdisk.py', candidate / 'Test' / 'packed_ramdisk.py'):
-                        if sub.is_file():
-                            return sub.resolve()
-                    error('--packed-ramdisk-dir %s does not contain packed_ramdisk.py' % explicit)
-                if not candidate.is_file():
-                    error('--packed-ramdisk-dir %s is not a file or directory' % explicit)
-                return candidate.resolve()
-            expanded = []
-            for candidate in candidates:
-                candidate = Path(candidate).expanduser()
-                if candidate.is_dir():
-                    candidate = candidate / 'packed_ramdisk.py'
-                expanded.append(candidate)
-            return first_file(expanded, 'packed_ramdisk.py', '--packed-ramdisk-dir PATH')
-
-
-        def load_packed_ramdisk(path):
-            spec = importlib.util.spec_from_file_location('marble_packed_ramdisk', str(path))
-            if spec is None or spec.loader is None:
-                error('cannot import packed_ramdisk from %s' % path)
-            module = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(module)
-            for name in ('pack', 'inspect', 'regions', 'data_ranges'):
-                if not hasattr(module, name):
-                    error('%s does not look like packed_ramdisk.py (no %s)' % (path, name))
-            return module
-
-
-        def load_profile(explicit, build, base):
-            """Return (profile dict or None, path or None). The built-in defaults apply if absent."""
-            if explicit:
-                path = Path(explicit).expanduser()
-                if not path.is_file():
-                    error('--profile %s does not exist' % explicit)
-                path = path.resolve()
-            else:
-                candidates = [
-                    base.parent / 'profiles' / ('marble-storage-%s.json' % build),
-                    base / 'profiles' / ('marble-storage-%s.json' % build),
-                    Path.cwd() / 'profiles' / ('marble-storage-%s.json' % build),
-                ]
-                path = next((candidate for candidate in candidates if candidate.is_file()), None)
-                if path is None:
-                    return None, None
-                path = path.resolve()
-            try:
-                profile = json.loads(path.read_text(encoding='utf-8'))
-            except (OSError, ValueError) as exc:
-                error('cannot read profile %s: %s' % (path, exc))
-            if profile.get('build') not in (None, build):
-                error('profile %s is for build %r, not --build %r' % (path, profile.get('build'), build))
-            if not isinstance(profile.get('data_logical_bytes'), int) or profile['data_logical_bytes'] <= 0:
-                error('profile %s has no positive integer data_logical_bytes' % path)
-            try:
-                uuid.UUID(str(profile['data_volume_uuid']))
-            except (KeyError, ValueError):
-                error('profile %s has no valid data_volume_uuid' % path)
-            return profile, path
-
-
-        # ---------------------------------------------------------------------------- staging tree
-
-        def load_source_meta(path):
-            """Parse os-private-var-meta.tsv (test-only --source-meta): rel -> owner/mode."""
-            meta = {}
-            for number, raw in enumerate(Path(path).read_text(encoding='utf-8').splitlines(), 1):
-                if not raw.strip():
-                    continue
-                fields = raw.split('\t')
-                if len(fields) != 7:
-                    error('%s:%d: expected 7 tab-separated fields' % (path, number))
-                rel, kind, mode_text, uid, gid, size, link = fields
-                if kind not in ('dir', 'file', 'symlink'):
-                    error('%s:%d: bad kind %r' % (path, number, kind))
-                if rel in meta or rel.startswith('/') or rel.startswith('../'):
-                    error('%s:%d: bad or duplicate path %r' % (path, number, rel))
-                meta[rel] = dict(kind=kind, mode=int(mode_text, 8), uid=int(uid), gid=int(gid),
-                                 size=int(size), link=link)
-            if not meta:
-                error('--source-meta %s is empty' % path)
-            return meta
-
-
-        def copy_private_var(source, stage, source_meta=None):
-            """Copy <os_mount>/private/var contents to the staging root (the Data volume root).
-
-            Returns (stats, dir_modes, source_plan).  dir_modes maps directory rel -> chmod bits
-            to apply after all writes.  source_plan maps every copied rel -> {mode, uid, gid,
-            kind}: the ownership/mode the manifest must record.  Without --source-meta that plan
-            is the lstat() of the mounted OS tree (real device owners/modes, e.g. wireless
-            25:25).  With --source-meta (WSL test only) mode/uid/gid come from the TSV and are
-            validated against the extracted tree.  Symlink modes are pinned to 0755.
-
-            If a non-root runner cannot enter a daemon-owned directory (hdiutil attach with
-            owners on), the directory is still created from its lstat() metadata and recorded
-            in the manifest; its unreadable contents are omitted and the path is reported in
-            stats['unreadable_dirs'].  A file that cannot be read is skipped (not recorded in
-            the manifest) and reported in stats['unreadable_files'].  Both are warnings, not
-            errors: the official sudo path sees everything, this is only the degraded fallback.
-            """
-            stats = dict(directories=0, files=0, symlinks=0, special_skipped=0, bytes=0,
-                         excluded_staged_system_apps=0, special_names=[], size_notes=[],
-                         unreadable_dirs=[], unreadable_files=[])
-            dir_modes = {}
-            source_plan = {}
-            stage = Path(stage)
-            if any(stage.iterdir()):
-                error('staging directory %s is not empty' % stage)
-            for child in ('private', 'staged_system_apps'):
-                if (stage / child).exists() or (stage / child).is_symlink():
-                    error('staging path %s collides with %r' % (stage, child))
-
-            def plan_for(rel, kind, info, entry):
-                if source_meta is None:
-                    mode = stat.S_IFLNK | 0o755 if kind == 'symlink' else info.st_mode
-                    uid, gid = info.st_uid, info.st_gid
-                else:
-                    m = source_meta.get(rel)
-                    if m is None:
-                        error('--source-meta has no entry for copied path %r' % rel)
-                    if m['kind'] != kind:
-                        error('--source-meta says %r is %s but the OS tree has %s'
-                              % (rel, m['kind'], kind))
-                    mode = stat.S_IFMT(info.st_mode) | m['mode']
-                    uid, gid = m['uid'], m['gid']
-                    if kind == 'symlink' and os.readlink(entry.path) != m['link']:
-                        error('--source-meta symlink target for %r differs from the OS tree' % rel)
-                    if kind == 'file' and info.st_size != m['size']:
-                        # 7z -slt "Size" is stored size: for the decmpfs-compressed
-                        # .GlobalPreferences.plist it reports 89 while the logical/extracted
-                        # file is 190 bytes.  Only a smaller 7z size is acceptable.
-                        if m['size'] > info.st_size:
-                            error('--source-meta size for %r (%d) exceeds extracted size (%d)'
-                                  % (rel, m['size'], info.st_size))
-                        stats['size_notes'].append(
-                            '%s: 7z Size=%d (compressed storage), logical/extracted size=%d'
-                            % (rel, m['size'], info.st_size))
-                return dict(mode=mode, uid=uid, gid=gid, kind=kind)
-
-            def walk(src_dir, dst_dir, rel_prefix):
-                try:
-                    with os.scandir(src_dir) as iterator:
-                        entries = sorted(iterator, key=lambda entry: entry.name)
-                except PermissionError as exc:
-                    if not rel_prefix:
-                        error('cannot list source directory %s: %s' % (src_dir, exc))
-                    stats['unreadable_dirs'].append(rel_prefix)
-                    # A daemon-owned 0700/0750 dir is unreadable to a non-root runner but its
-                    # staging copy is ours, so keep it owner-rwx to let mkapfs.py walk it; the
-                    # manifest still records the real source mode/owner.
-                    plan = source_plan.get(rel_prefix)
-                    if plan is not None:
-                        dir_modes[rel_prefix] = stat.S_IMODE(plan['mode']) | 0o700
-                    note('warning: cannot list source directory %s (%s); staged as an empty '
-                         'directory with its source owner/mode' % (rel_prefix, exc))
-                    return
-                for entry in entries:
-                    rel = '%s/%s' % (rel_prefix, entry.name) if rel_prefix else entry.name
-                    if entry.is_dir(follow_symlinks=False):
-                        if entry.name == 'staged_system_apps':
-                            stats['excluded_staged_system_apps'] += 1
-                            continue
-                        info = entry.stat(follow_symlinks=False)
-                        item = plan_for(rel, 'dir', info, entry)
-                        (dst_dir / entry.name).mkdir()
-                        dir_modes[rel] = stat.S_IMODE(item['mode'])
-                        source_plan[rel] = item
-                        stats['directories'] += 1
-                        walk(entry.path, dst_dir / entry.name, rel)
-                    elif entry.is_symlink():
-                        info = entry.stat(follow_symlinks=False)
-                        item = plan_for(rel, 'symlink', info, entry)
-                        os.symlink(os.readlink(entry.path), dst_dir / entry.name)
-                        source_plan[rel] = item
-                        stats['symlinks'] += 1
-                    elif entry.is_file(follow_symlinks=False):
-                        info = entry.stat(follow_symlinks=False)
-                        item = plan_for(rel, 'file', info, entry)
-                        destination = dst_dir / entry.name
-                        try:
-                            shutil.copyfile(entry.path, destination)
-                        except PermissionError as exc:
-                            try:
-                                destination.unlink()
-                            except FileNotFoundError:
-                                pass
-                            stats['unreadable_files'].append(rel)
-                            note('warning: cannot read source file %s (%s); skipped' % (rel, exc))
-                            continue
-                        os.chmod(destination, stat.S_IMODE(item['mode']))
-                        source_plan[rel] = item
-                        stats['files'] += 1
-                        stats['bytes'] += info.st_size
-                    else:
-                        stats['special_skipped'] += 1
-                        if len(stats['special_names']) < 20:
-                            stats['special_names'].append(rel)
-
-            walk(Path(source), stage, '')
-            if source_meta is not None:
-                # Skipped files and the unknown contents of unreadable dirs are expected to be
-                # absent from source_plan: do not report them as stale --source-meta entries.
-                skipped = set(stats['unreadable_files'])
-                hidden = set()
-                for rel_dir in stats['unreadable_dirs']:
-                    prefix = rel_dir + '/'
-                    hidden.update(rel for rel in source_meta if rel.startswith(prefix))
-                unused = sorted(set(source_meta) - set(source_plan) - skipped - hidden)
-                if unused:
-                    error('--source-meta lists %d path(s) that were not copied from %s: %r'
-                          % (len(unused), source, unused[:8]))
-            return stats, dir_modes, source_plan
-
-
-        def ensure_layout(stage):
-            """Create the directories upstream make-data-seed.py always adds; return the new ones.
-
-            Every created component is chmod 0755 explicitly (independent of the runner umask).
-            """
-            if not (stage / 'mobile').is_dir() or (stage / 'mobile').is_symlink():
-                error('%s/mobile is missing or not a directory; not an iOS private/var tree?'
-                      % stage)
-            added = []
-            for rel in SKIP_SETUP_DIRS:
-                path = stage / rel
-                if path.is_symlink():
-                    error('%s is a symlink; refusing to write through it' % rel)
-                if path.exists():
-                    if not path.is_dir():
-                        error('%s exists but is not a directory' % rel)
-                    continue
-                missing = []
-                parts = rel.split('/')
-                for index in range(1, len(parts) + 1):
-                    sub = '/'.join(parts[:index])
-                    candidate = stage / sub
-                    if candidate.is_symlink():
-                        error('%s is a symlink; refusing to write through it' % sub)
-                    if not candidate.exists():
-                        missing.append(sub)
-                path.mkdir(parents=True, exist_ok=True)
-                for sub in missing:
-                    os.chmod(stage / sub, 0o755)
-                    added.append(sub)
-            return added
-
-
-        def apply_dir_modes(stage, dir_modes):
-            """Apply source directory modes last (deepest first) so read-only dirs do not block writes."""
-            for rel in sorted(dir_modes, key=lambda name: name.count('/'), reverse=True):
-                os.chmod(stage / rel, dir_modes[rel])
-
-
-        def skip_setup_merges(build):
-            """(home, plist name, values) exactly as upstream make-data-seed.py --skip-setup."""
-            merges = [
-                ('mobile', 'com.apple.purplebuddy', dict(
-                    SetupDone=True, SetupFinishedAllSteps=True, SetupVersion=11,
-                    daemonizeNeedsToRun=False)),
-                ('mobile', 'com.apple.purplebuddy.notbackedup', {name: False for name in (
-                    'ShouldRunDiagnosticsMiniBuddy', 'ShouldRunHSA2MiniBuddy',
-                    'ShouldRunKeychainSyncMiniBuddy', 'ShouldRunMesaMiniBuddy',
-                    'ShouldRunPaymentMiniBuddy', 'ShouldRunStandardMiniBuddy',
-                    'SilentICDPUpgrade')}),
-                ('mobile', 'com.apple.managedconfiguration.notbackedup', dict(
-                    LockdownActivationIndicatesCloudConfigurationAvailable=False)),
-                ('mobile', 'com.apple.springboard', dict(
-                    BKNoWatchdogs=True, FBLaunchWatchdogExceptions={'com.apple.purplebuddy': 100.0},
-                    MCForceShowCloudConfigurationUI=False)),
-                ('mobile', 'com.apple.migration', dict(
-                    LastSystemVersion=build,
-                    DMUserDataDisposition=dict(SyntheticDidUpgrade=False, buildVersion=build))),
-            ]
-            # The CA keys are unconditional in upstream make-data-seed.py (not gated by --skip-setup).
-            for home in ('root', 'mobile'):
-                for name in ('backboardd', '.GlobalPreferences'):
-                    merges.append((home, name, dict(
-                        CAEnableDeepFramebuffer=False, CAEnableFramebufferCompression=False,
-                        CAEnableIOSurfaceCompression=False)))
-            return merges
-
-
-        def merge_plist(path, values):
-            """Merge values into a plist; return whether a new file was created.
-
-            Existing plists keep the source owner/mode (e.g. root:wheel 0644, mobile 0600):
-            only the merged values change.  New plists get 0644 and default ownership.
-            """
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if path.is_symlink():
-                error('refusing to replace preference symlink %s' % path)
-            existed = path.is_file()
-            if existed:
-                mode = stat.S_IMODE(path.stat().st_mode)
-                path.chmod(mode | 0o200)  # staging copy is ours; make read-only source modes writable
-                try:
-                    content = plistlib.loads(path.read_bytes())
-                except Exception as exc:
-                    error('cannot parse existing preference %s: %s' % (path, exc))
-                if not isinstance(content, dict):
-                    error('existing preference %s is not a dictionary plist' % path)
-            else:
-                mode = 0o644
-                content = {}
-            content.update(values)
-            path.write_bytes(plistlib.dumps(content, fmt=plistlib.FMT_BINARY))
-            path.chmod(mode)
-            return not existed
-
-
-        def merge_skip_setup(stage, build):
-            """Merge upstream's --skip-setup values; return (rel, values, existed, mode) rows."""
-            merged = []
-            for home, name, values in skip_setup_merges(build):
-                rel = '%s/Library/Preferences/%s.plist' % (home, name)
-                created = merge_plist(stage / rel, values)
-                mode = stat.S_IMODE((stage / rel).stat().st_mode)
-                merged.append((rel, values, not created, mode))
-            return merged
-
-
-        def verify_skip_setup(stage, merged):
-            for rel, values, existed, mode in merged:
-                path = stage / rel
-                if not path.is_file():
-                    error('skip-setup preference %s was not written' % rel)
-                content = plistlib.loads(path.read_bytes())
-                if not isinstance(content, dict):
-                    error('%s is not a dictionary plist' % rel)
-                for key, expected in values.items():
-                    if content.get(key) != expected:
-                        error('%s: %s is %r, expected %r' % (rel, key, content.get(key), expected))
-                actual = stat.S_IMODE(path.stat().st_mode)
-                if actual != mode:
-                    error('%s mode is %o, expected %o (%s)' % (
-                        rel, actual, mode, 'kept source mode' if existed else 'new plist'))
-
-
-        USER_OWNED_ROOTS = ('mobile', 'containers')
-
-
-        def user_owned(rel):
-            """True for mobile/** and containers/** (plus the directories themselves): 501:501."""
-            return any(rel == root or rel.startswith(root + '/') for root in USER_OWNED_ROOTS)
-
-
-        def default_owner(rel):
-            """Owner for entries the script creates: mobile/** and containers/** are 501:501."""
-            return (MOBILE_UID, MOBILE_GID) if user_owned(rel) else (0, 0)
-
-
-        def write_manifest(stage, manifest_path, source_plan=None):
-            """Emit `mode uid gid path` lines for every staged entry; return counts.
-
-            Entries copied from the OS volume (source_plan) keep the owner and permission bits
-            captured from the mounted volume -- 0:0, 501:501, and daemon ids such as wireless
-            25:25 / networkd 24:24 / db,lockdown 213:213 (lstat on CI; --source-meta on WSL).
-            Entries the script created (the upstream mkdir dirs + new --skip-setup plists) use
-            the upstream defaults: 501:501 under mobile/ and containers/, 0:0 otherwise.
-            """
-            source_plan = source_plan or {}
-            entries = []
-            stack = [stage]
-            while stack:
-                directory = stack.pop()
-                with os.scandir(directory) as iterator:
-                    for entry in iterator:
-                        rel = os.path.relpath(entry.path, stage).replace(os.sep, '/')
-                        info = entry.stat(follow_symlinks=False)
-                        entries.append((rel, info))
-                        if stat.S_ISDIR(info.st_mode):
-                            stack.append(entry.path)
-            entries.sort(key=lambda item: os.fsencode(item[0]))
-            counts = dict(files=0, directories=0, symlinks=0, bytes=0)
-            lines = []
-            for rel, info in entries:
-                rel_bytes = os.fsencode(rel)
-                if any(ch in rel_bytes for ch in (b'\t', b'\n', b'\r')):
-                    error('staging path %r contains a tab/newline; mkapfs manifest is line/tab based'
-                          % rel)
-                kind = stat.S_IFMT(info.st_mode)
-                source = source_plan.get(rel)
-                if source is not None:
-                    if stat.S_IFMT(source['mode']) != kind:
-                        error('staging entry %r changed type after it was copied' % rel)
-                    mode, uid, gid = source['mode'], source['uid'], source['gid']
-                else:
-                    mode = info.st_mode
-                    uid, gid = default_owner(rel)
-                if kind == stat.S_IFDIR:
-                    counts['directories'] += 1
-                elif kind == stat.S_IFREG:
-                    counts['files'] += 1
-                    counts['bytes'] += info.st_size
-                elif kind == stat.S_IFLNK:
-                    counts['symlinks'] += 1
-                    # Symlink mode bits are meaningless to APFS, but the host leaks them:
-                    # macOS reports 0755 for the OS volume's symlink (DMG metadata says
-                    # lrwxr-xr-x) while Linux/7z reports 0777.  Pin 0755 so a WSL test build
-                    # and a macOS CI build produce the same manifest (and APFS tree) bytes.
-                    mode = stat.S_IFLNK | 0o755
-                else:
-                    error('staging contains an unsupported file type: %r' % rel)
-                lines.append(b'%o\t%d\t%d\t%s\n' % (mode, uid, gid, rel_bytes))
-            with Path(manifest_path).open('wb') as stream:
-                stream.writelines(lines)
-            return counts
-
-
-        # ---------------------------------------------------------------------------- mkapfs
-
-        def patch_mkapfs(source, uuid_hex, destination):
-            text = Path(source).read_text(encoding='utf-8')
-            if text.count(UUID_HELPER_OLD) != 1:
-                error('mkapfs.py uuid helper changed (expected exactly one Container.uuid body); '
-                      'refusing to guess how to pin the Data volume UUID in %s' % source)
-            patched = text.replace(UUID_HELPER_OLD, UUID_HELPER_NEW % {'hex': uuid_hex})
-            destination = Path(destination)
-            destination.write_text(patched, encoding='utf-8')
-            try:
-                compile(patched, str(destination), 'exec')
-            except SyntaxError as exc:
-                error('patched mkapfs.py does not compile: %s' % exc)
-            return destination
-
-
-        def run_mkapfs(mkapfs_script, raw_path, stage, manifest_path, slack, timeout=1800):
-            # The manifest argument is what applies ownership/modes; "Data=<dir>" alone would
-            # build the tree with the runner's uid/gid and unmodified modes.
-            volume = 'Data=%s,manifest=%s' % (stage, manifest_path)
-            command = [sys.executable, str(mkapfs_script), '-o', str(raw_path),
-                       '--slack', str(slack), volume]
-            try:
-                result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
-            except subprocess.TimeoutExpired:
-                error('mkapfs.py did not finish within %d seconds' % timeout)
-            if result.returncode != 0:
-                error('mkapfs.py failed (exit %d):\n%s\n%s' % (
-                    result.returncode, result.stdout.strip(), result.stderr.strip()))
-            return result
-
-
-        def parse_mkapfs(result):
-            match = MKAPFS_COUNTS_RE.search(result.stdout)
-            if not match:
-                error('cannot parse mkapfs.py volume summary from:\n%s' % result.stdout.strip())
-            counts = dict(files=int(match.group(1)), directories=int(match.group(2)),
-                          symlinks=int(match.group(3)), data_blocks=int(match.group(4)))
-            total = MKAPFS_TOTAL_RE.search(result.stdout)
-            counts['free_blocks'] = int(total.group(1)) if total else None
-            return counts
-
-
-        def build_raw_image(mkapfs_script, stage, manifest_path, raw_path, target_bytes):
-            target_blocks = target_bytes // PAGE
-            slack = max(0, target_blocks - INITIAL_SLACK_GUESS)
-            attempts = []
-            for attempt in range(1, MAX_MKAPFS_ATTEMPTS + 1):
-                if raw_path.exists():
-                    raw_path.unlink()
-                started = time.monotonic()
-                result = run_mkapfs(mkapfs_script, raw_path, stage, manifest_path, slack)
-                elapsed = time.monotonic() - started
-                if not raw_path.is_file():
-                    error('mkapfs.py reported success but did not create %s' % raw_path)
-                blocks = raw_path.stat().st_size // PAGE
-                parsed = parse_mkapfs(result)
-                attempts.append(dict(attempt=attempt, slack=slack, blocks=blocks,
-                                     seconds=round(elapsed, 2)))
-                note('mkapfs attempt %d: slack=%d -> %d blocks (target %d, %.1fs)' % (
-                    attempt, slack, blocks, target_blocks, elapsed))
-                if blocks == target_blocks:
-                    if raw_path.stat().st_size != target_bytes:
-                        error('raw image is %d bytes, expected %d' % (
-                            raw_path.stat().st_size, target_bytes))
-                    return attempts, parsed, slack, result.stdout.strip().splitlines()
-                slack += target_blocks - blocks
-                if slack < 0:
-                    error('mkapfs.py produced %d blocks, more than the %d-block target; '
-                          'cannot reach it by increasing free slack' % (blocks, target_blocks))
-            error('mkapfs.py did not converge to %d blocks after %d attempts: %r' % (
-                target_blocks, MAX_MKAPFS_ATTEMPTS, attempts))
-
-
-        # ---------------------------------------------------------------------------- verification
-
-        def verify_image(raw_path, packed_path, packed_ramdisk, expected_uuid, expected_bytes):
-            """Cross-check the packed seed against the raw image and the expected APFS identity."""
-            raw_size = raw_path.stat().st_size
-            if raw_size != expected_bytes:
-                error('raw image is %d bytes, expected %d' % (raw_size, expected_bytes))
-            with raw_path.open('rb') as stream:
-                first = stream.read(PAGE)
-            if first[32:36] != b'NXSB':
-                error('raw image block 0 has no APFS container superblock (NXSB at offset 32)')
-            blob = packed_path.read_bytes()
-            logical, extents = packed_ramdisk.regions(blob)
-            if logical != expected_bytes:
-                error('packed seed logical size is %d, expected %d' % (logical, expected_bytes))
-            if not extents:
-                error('packed seed has no extents (is SEEK_DATA supported on the work directory?)')
-
-            # 1. Every packed extent must be byte-identical to the raw image at the same offset.
-            with raw_path.open('rb') as raw:
-                for offset, data in extents:
-                    raw.seek(offset)
-                    if raw.read(len(data)) != bytes(data):
-                        error('packed extent at byte %d differs from the raw mkapfs image' % offset)
-
-            # 2. Every nonzero page in the raw image's data ranges must be present in an extent.
-            #    (packed_ramdisk.pack skips all-zero pages; this proves none of the real content
-            #    was lost by SEEK_DATA/SEEK_HOLE, which pack does not re-hash above 2 GiB.)
-            spans = [(offset, offset + len(data)) for offset, data in extents]
-            packed_pages = sum(len(data) // PAGE for _, data in extents)
-            zero_pages = 0
-            span_index = 0
-            with raw_path.open('rb') as raw:
-                for start, end in packed_ramdisk.data_ranges(raw, logical):
-                    base = start - start % PAGE
-                    stop = min(logical, ((end + PAGE - 1) // PAGE) * PAGE)
-                    while base < stop:
-                        count = min(1 << 20, stop - base)
-                        raw.seek(base)
-                        chunk = raw.read(count)
-                        if len(chunk) != count:
-                            error('short read from raw image at byte %d' % base)
-                        for at in range(0, count, PAGE):
-                            page_offset = base + at
-                            while (span_index < len(spans) and
-                                   spans[span_index][1] <= page_offset):
-                                span_index += 1
-                            if span_index < len(spans) and spans[span_index][0] <= page_offset:
-                                continue  # verified equal to the raw page in step 1
-                            if any(chunk[at:at + PAGE]):
-                                error('raw page %d (byte %d) is nonzero but missing from the packed '
-                                      'seed' % (page_offset // PAGE, page_offset))
-                            zero_pages += 1
-                        base += count
-
-            # 3. Find the Data volume superblock and check the installation identity.
-            found = []
-            for offset, data in extents:
-                for at in range(0, len(data), PAGE):
-                    block = bytes(data[at:at + PAGE])
-                    if block[32:36] == b'APSB' and struct.unpack_from('<I', block, 36)[0] == 0:
-                        found.append((offset + at, block))
-            if len(found) != 1:
-                error('expected exactly one APFS volume superblock (APSB index 0), found %d' % len(found))
-            superblock_offset, block = found[0]
-            volume_uuid = str(uuid.UUID(bytes=bytes(block[0xf0:0x100]))).upper()
-            volume_name = bytes(block[0x2c0:0x2c0 + len(VOLUME_NAME)])
-            if volume_uuid != expected_uuid:
-                error('Data volume UUID is %s, expected %s' % (volume_uuid, expected_uuid))
-            if volume_name != VOLUME_NAME.encode():
-                error('Data volume name is %r, expected %r' % (volume_name, VOLUME_NAME))
-            return dict(
-                raw_bytes=raw_size,
-                logical_bytes=logical,
-                extents=len(extents),
-                extent_bytes=sum(len(data) for _, data in extents),
-                packed_pages=packed_pages,
-                zero_pages_in_data_ranges=zero_pages,
-                volume_superblock_byte=superblock_offset,
-                volume_uuid=volume_uuid,
-                volume_name=VOLUME_NAME,
-            )
-
-
-        def main(argv=None):
-            started = time.monotonic()
-            parser = argparse.ArgumentParser(
-                description='Build a first-install APFS Data seed (DBRDISK1) for Marble iOS 27.2 '
-                            'from a mounted OS volume private/var tree using mkapfs.py.',
-                formatter_class=argparse.RawDescriptionHelpFormatter,
-                epilog=('Example:\n  python3 gen_data_seed.py /Volumes/iOS27_OS '
-                        'build/data-seed --build 24B119 --gib 64\n'))
-            parser.add_argument('os_mount', type=Path,
-                                help='mounted OS volume (contains sbin/launchd and private/var)')
-            parser.add_argument('output_dir', type=Path,
-                                help='directory that receives Data.rdisk and seed.json')
-            parser.add_argument('--build', default=DEFAULT_BUILD,
-                                help='OS build recorded in the skip-setup preferences (default %s)'
-                                     % DEFAULT_BUILD)
-            parser.add_argument('--gib', type=float, default=None,
-                                help='Data volume size in GiB; must equal the profile data_logical_bytes '
-                                     '(default: profile value, 64)')
-            parser.add_argument('--mkapfs', default=None,
-                                help='scripts/mkapfs.py (or a directory containing it)')
-            parser.add_argument('--packed-ramdisk-dir', default=None,
-                                help='directory containing packed_ramdisk.py, or the .py file itself')
-            parser.add_argument('--profile', default=None,
-                                help='profiles/marble-storage-<build>.json (default: auto-discover)')
-            parser.add_argument('--work-dir', default=None,
-                                help='parent for the temporary sparse raw image (default: system temp). '
-                                     'Use a real filesystem, not a tiny tmpfs.')
-            parser.add_argument('--source-meta', default=None, metavar='FILE',
-                                help='TEST ONLY (WSL/7z extraction): TSV with owner/mode for the '
-                                     'private/var skeleton, because 7z loses them.  Do not pass on '
-                                     'CI: there lstat() of the mounted OS volume is authoritative.')
-            parser.add_argument('--force', action='store_true',
-                                help='replace an existing Data.rdisk / seed.json in output_dir')
-            parser.add_argument('--keep-work', action='store_true',
-                                help='keep the temporary staging tree and raw image for debugging')
-            args = parser.parse_args(argv)
-
-            base = script_directory()
-            os_mount = Path(args.os_mount).expanduser()
-            output_dir = Path(args.output_dir).expanduser()
-            if not os_mount.is_dir():
-                error('OS mount %s is not a directory' % os_mount)
-            os_mount = os_mount.resolve()
-            output_dir = output_dir.resolve()
-            source = os_mount / 'private' / 'var'
-            if not source.is_dir():
-                error('%s is not a mounted OS volume: private/var is missing' % os_mount)
-            if not (os_mount / 'sbin' / 'launchd').is_file():
-                note('warning: %s/sbin/launchd is missing; continuing as for an extracted '
-                     'private/var tree' % os_mount)
-            source_meta = None
-            if args.source_meta:
-                source_meta = load_source_meta(Path(args.source_meta).expanduser().resolve())
-                note('TEST ONLY: source owner/mode overlay %s (%d entries)' % (
-                    args.source_meta, len(source_meta)))
-
-            final_rdisk = output_dir / 'Data.rdisk'
-            final_seed = output_dir / 'seed.json'
-            if output_dir.exists() and not output_dir.is_dir():
-                error('output path %s is not a directory' % output_dir)
-            if not args.force:
-                for existing in (final_rdisk, final_seed):
-                    if existing.exists():
-                        error('%s already exists; refusing to overwrite an installation seed '
-                              '(pass --force to replace it)' % existing)
-
-            profile, profile_path = load_profile(args.profile, args.build, base)
-            if profile is not None:
-                target_bytes = int(profile['data_logical_bytes'])
-                expected_uuid = str(uuid.UUID(str(profile['data_volume_uuid']))).upper()
-            else:
-                target_bytes = DEFAULT_TARGET_BYTES
-                expected_uuid = DEFAULT_VOLUME_UUID
-                note('warning: no marble-storage-%s.json profile found; using built-in defaults '
-                     '(%d bytes, %s)' % (args.build, target_bytes, expected_uuid))
-            if target_bytes % PAGE or target_bytes <= 0:
-                error('data_logical_bytes=%d is not a positive multiple of %d' % (target_bytes, PAGE))
-            if args.gib is not None:
-                if not 3 <= args.gib <= 1024:
-                    error('--gib must be between 3 and 1024 (upstream make-data-seed.py bound)')
-                requested = int(round(args.gib * (1 << 30)))
-                if requested != target_bytes:
-                    error('--gib %g requests %d bytes but the profile pins data_logical_bytes=%d '
-                          '(%g GiB); pass --gib %g or omit it' % (
-                              args.gib, requested, target_bytes, target_bytes / float(1 << 30),
-                              target_bytes / float(1 << 30)))
-            target_blocks = target_bytes // PAGE
-
-            mkapfs_path = resolve_mkapfs(args.mkapfs, base)
-            packed_script = resolve_packed_ramdisk(args.packed_ramdisk_dir, base)
-            packed_ramdisk = load_packed_ramdisk(packed_script)
-            note('mkapfs: %s' % mkapfs_path)
-            note('packed_ramdisk: %s' % packed_script)
-            note('profile: %s' % (profile_path if profile_path else 'built-in defaults'))
-
-            work_parent = Path(args.work_dir).expanduser() if args.work_dir else None
-            if work_parent is not None:
-                work_parent.mkdir(parents=True, exist_ok=True)
-                work_parent = work_parent.resolve()
-            work = Path(tempfile.mkdtemp(prefix='marble-data-seed-',
-                                         dir=str(work_parent) if work_parent else None)).resolve()
-            note('work: %s' % work)
-
-            try:
-                stage = work / 'stage'
-                stage.mkdir()
-                os.chmod(stage, 0o755)  # volume root: 0755 root:wheel, like a fresh APFS Data volume
-                manifest_path = work / 'manifest.tsv'
-                patched_mkapfs = work / 'mkapfs_pinned.py'
-                raw_path = work / 'raw.apfs'
-                packed_tmp = work / 'Data.rdisk'
-
-                note('copying %s contents -> Data volume root %s ...' % (source, stage))
-                stage_stats, dir_modes, source_plan = copy_private_var(source, stage, source_meta)
-                note('copied: %(files)d files, %(directories)d directories, %(symlinks)d symlinks, '
-                     '%(bytes)d bytes; excluded %(excluded_staged_system_apps)d staged_system_apps '
-                     'dir(s); skipped %(special_skipped)d special entries' % stage_stats)
-                if stage_stats['special_skipped']:
-                    note('warning: skipped special files: %r' % stage_stats['special_names'])
-                added_dirs = ensure_layout(stage)
-                merged = merge_skip_setup(stage, args.build)
-                apply_dir_modes(stage, dir_modes)
-                os.chmod(stage / 'tmp', 0o1777)  # upstream forces this after creating the dirs
-                verify_skip_setup(stage, merged)
-                counts = write_manifest(stage, manifest_path, source_plan)
-                manifest_sha = sha256_file(manifest_path)
-                note('staging: %(files)d files, %(directories)d directories, %(symlinks)d symlinks, '
-                     '%(bytes)d bytes' % counts)
-
-                patch_mkapfs(mkapfs_path, uuid.UUID(expected_uuid).hex, patched_mkapfs)
-                note('mkapfs uuid helper pinned: volume 0 -> %s' % expected_uuid)
-                attempts, mkapfs_counts, slack, mkapfs_stdout = build_raw_image(
-                    patched_mkapfs, stage, manifest_path, raw_path, target_bytes)
-                # mkapfs reads the staging tree itself; make sure it saw exactly what we staged.
-                for key in ('files', 'directories', 'symlinks'):
-                    if mkapfs_counts[key] != counts[key]:
-                        error('mkapfs.py counted %d %s but staging has %d' % (
-                            mkapfs_counts[key], key, counts[key]))
-                note('raw image: %d blocks, %d bytes; mkapfs counts match staging' % (
-                    target_blocks, target_bytes))
-
-                note('packing DBRDISK1 (packed_ramdisk.pack) ...')
-                pack_started = time.monotonic()
-                metadata = packed_ramdisk.pack(raw_path, packed_tmp)
-                pack_seconds = time.monotonic() - pack_started
-                encoded_bytes = packed_tmp.stat().st_size
-                encoded_sha = sha256_file(packed_tmp)
-                if metadata.get('bytes') != target_bytes:
-                    error('packed_ramdisk.pack reported logical bytes %r, expected %d' % (
-                        metadata.get('bytes'), target_bytes))
-                if metadata.get('encoded_bytes') != encoded_bytes:
-                    error('packed_ramdisk.pack encoded_bytes mismatch')
-                if metadata.get('encoded_sha256') != encoded_sha:
-                    error('packed_ramdisk.pack encoded_sha256 mismatch')
-                if metadata.get('packed') is not True:
-                    error('packed_ramdisk.pack did not report packed=True')
-                note('packed: %d bytes (logical %d, identity %s) in %.1fs' % (
-                    encoded_bytes, target_bytes, metadata.get('sha256'), pack_seconds))
-
-                note('verifying extents, raw content coverage and APFS identity ...')
-                verification = verify_image(raw_path, packed_tmp, packed_ramdisk,
-                                            expected_uuid, target_bytes)
-                if metadata.get('sha256') != packed_ramdisk.inspect(packed_tmp)[0]['sha256']:
-                    error('packed_ramdisk identity differs between pack() and inspect()')
-                verification['packed_identity_sha256'] = metadata.get('sha256')
-
-                output_dir.mkdir(parents=True, exist_ok=True)
-                seed_doc = {
-                    'format': 'DBRDISK1',
-                    'logical_bytes': target_bytes,
-                    'encoded_bytes': encoded_bytes,
-                    'resident_bytes': 0,
-                    'first_install': True,
-                    'source_build': args.build,
-                    'volume_uuid': expected_uuid,
-                    'sha256': encoded_sha,
-                    'logical_sha256': metadata.get('sha256'),
-                    'volume_name': VOLUME_NAME,
-                    'skip_setup': True,
-                    'extent_count': verification['extents'],
-                    'generator': 'gen_data_seed.py',
-                }
-                rdisk_partial = output_dir / ('.Data.rdisk.%d.partial' % os.getpid())
-                seed_partial = output_dir / ('.seed.json.%d.partial' % os.getpid())
-                try:
-                    shutil.copyfile(packed_tmp, rdisk_partial)
-                    seed_partial.write_text(json.dumps(seed_doc, indent=2) + '\n', encoding='utf-8')
-                    os.replace(rdisk_partial, final_rdisk)
-                    os.replace(seed_partial, final_seed)
-                finally:
-                    for partial in (rdisk_partial, seed_partial):
-                        try:
-                            partial.unlink()
-                        except FileNotFoundError:
-                            pass
-
-                # Re-read the installed files and run the consumers' checks once more.
-                installed_report, _ = packed_ramdisk.inspect(final_rdisk)
-                installed_sha = sha256_file(final_rdisk)
-                installed_seed = json.loads(final_seed.read_text(encoding='utf-8'))
-                if installed_sha != encoded_sha or installed_report['encoded_sha256'] != encoded_sha:
-                    error('installed Data.rdisk SHA-256 differs from the packed temporary file')
-                if installed_report['bytes'] != target_bytes or installed_report['packed'] is not True:
-                    error('installed Data.rdisk failed packed_ramdisk.inspect() geometry check')
-                if installed_report['sha256'] != metadata.get('sha256'):
-                    error('installed Data.rdisk logical identity differs from pack() output')
-                if installed_seed['sha256'] != installed_sha:
-                    error('seed.json sha256 does not match Data.rdisk file bytes')
-                if installed_seed['volume_uuid'] != expected_uuid or installed_seed['logical_bytes'] != target_bytes:
-                    error('seed.json identity/geometry differs from the profile')
-                if installed_seed['source_build'] not in ('22H384', args.build):
-                    error('seed.json source_build is not accepted by scripts/pack_ios27.py')
-
-                elapsed = round(time.monotonic() - started, 2)
-                summary = {
-                    'ok': True,
-                    'build': args.build,
-                    'first_install': True,
-                    'skip_setup': True,
-                    'output_dir': str(output_dir),
-                    'data_rdisk': str(final_rdisk),
-                    'seed_json': str(final_seed),
-                    'logical_bytes': target_bytes,
-                    'encoded_bytes': encoded_bytes,
-                    'data_rdisk_sha256': encoded_sha,
-                    'logical_sha256': metadata.get('sha256'),
-                    'volume_uuid': expected_uuid,
-                    'volume_name': VOLUME_NAME,
-                    'extents': verification['extents'],
-                    'staging': counts,
-                    'manifest_sha256': manifest_sha,
-                    'copied': {key: stage_stats[key] for key in (
-                        'files', 'directories', 'symlinks', 'bytes', 'special_skipped',
-                        'excluded_staged_system_apps')},
-                    'unreadable_dirs': stage_stats['unreadable_dirs'],
-                    'unreadable_files': stage_stats['unreadable_files'],
-                    'added_dirs': added_dirs,
-                    'source_meta': str(args.source_meta) if args.source_meta else None,
-                    'source_ownership_preserved': len(source_plan),
-                    'merged_preferences': [rel for rel, _, _, _ in merged],
-                    'new_preferences': [rel for rel, _, existed, _ in merged if not existed],
-                    'mkapfs': {
-                        'path': str(mkapfs_path),
-                        'attempts': attempts,
-                        'slack_blocks': slack,
-                        'counts': mkapfs_counts,
-                        'stdout': mkapfs_stdout,
-                        'seconds': round(sum(item['seconds'] for item in attempts), 2),
-                    },
-                    'packed_ramdisk': {
-                        'path': str(packed_script),
-                        'seconds': round(pack_seconds, 2),
-                    },
-                    'verification': verification,
-                    'profile': str(profile_path) if profile_path else 'built-in-defaults',
-                    'elapsed_seconds': elapsed,
-                }
-                seed_json_sha = sha256_file(final_seed)
-                summary['seed_json_sha256'] = seed_json_sha
-            finally:
-                if work.exists():
-                    if args.keep_work:
-                        note('kept work directory: %s' % work)
-                    else:
-                        shutil.rmtree(work, ignore_errors=True)
-
-            print(json.dumps(summary, indent=2))
-            return 0
-
-
-        if __name__ == '__main__':
-            sys.exit(main())
-        SEED_PY
-        python3 -m py_compile "$RUNNER_TEMP/make-marble-data-seed.py"
-        echo "Wrote $RUNNER_TEMP/make-marble-data-seed.py ($(wc -l < "$RUNNER_TEMP/make-marble-data-seed.py") lines)"
-    - name: Build runtime and package boot image
-      env:
-        DATA_SEED_SOURCE: ${{ inputs.data_seed_source }}
-        UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        report = json.load(open(sys.argv[1]))
+        root = Path(os.environ['ROOT'])
+        exports = Path(os.environ['RUNNER_TEMP'])
+        def digest(path):
+            with path.open('rb') as file:
+                return hashlib.file_digest(file, 'sha256').hexdigest()
+        for name, path in {'kernel_sha256': exports/'kernel-export/kernel.macho',
+                           'image_sha256': root/'development/marble.img',
+                           'addon_sha256': exports/'nm-dl/runtime/runtime.gpuaddon',
+                           'owner_trust_cache_sha256': exports/'nm-dl/runtime/owner.trustcache'}.items():
+            if report[name] != digest(path):
+                raise SystemExit(f'Packaged image and exported inputs differ: {name}')
+        native=os.environ['MARBLE_PROFILE']=='apple-usb'
+        if (report['usb_owner']!=('kernel' if native else 'firmware-resident') or report['panel_hz']!=120 or
+                report['cellular_enabled'] or report['watchdog_disabled'] or
+                len(report['enabled_cpu_affinities'])!=(8 if native else 7)):
+            raise ValueError('Wrong USB mode, modem, watchdog or display')
+        if report['kernel_sha256'] != digest(root/'development/kernel.macho') or report['system_build'] != '24C101':
+            raise SystemExit('Wrong kernel or system recorded in the development image')
+        for key in ('target', 'image', 'image_sha256', 'delivery', 'data_uuid', 'data_logical_bytes',
+                    'system_build', 'kernel_sha256', 'addon_sha256', 'dsp_sha256'):
+            print(key, '=', report.get(key))
+        PY
+    - name: Detach mounted system volumes
+      if: ${{ always() }}
       run: |
         set -euo pipefail
-        DATA_SEED_SOURCE="${DATA_SEED_SOURCE:-os_skeleton}"
-        WIFI="$RUNNER_TEMP/ios27-wifi-firmware"
-        PRIVATE="$RUNNER_TEMP/ios27-private-inputs"
-        mkdir -p "$WIFI"
-        python3 - "$DEVICE/profiles/wifi-wcn6855-hw21.json" "$WIFI" <<'PY'
-        import hashlib, json, pathlib, sys, urllib.request
-        profile, out = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-        for item in json.loads(profile.read_text())['files']:
-            url = item['url'].replace('https://github.com/', 'https://raw.githubusercontent.com/').replace('/blob/', '/')
-            path = out / item['name']
-            with urllib.request.urlopen(url, timeout=120) as response, path.open('wb') as target:
-                while chunk := response.read(1024 * 1024): target.write(chunk)
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            if digest != item['sha256']: raise SystemExit(f'{item["name"]} SHA-256 mismatch: {digest}')
-        PY
-        eval "$(python3 - "$DEVICE/records/ios27-24B119/system-images.json" "$RUNNER_TEMP" <<'PY'
-        import json, pathlib, plistlib, shlex, subprocess, sys
-        record, temp = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-        images = json.loads(record.read_text())['images']
-        specs = [('OS','os-mount.plist','System/Library/CoreServices/SystemVersion.plist','IOS27_OS_ROOT'),('Cryptex1,SystemOS','cryptex-mount.plist','System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64e','IOS27_CRYPTEX_ROOT')]
-        for key, plist_name, marker, var in specs:
-            plist_path = temp / plist_name
-            with plist_path.open('wb') as stream:
-                subprocess.run(['/usr/bin/hdiutil','attach','-readonly','-nobrowse','-noautoopen','-plist',images[key]['path']],stdout=stream,check=True)
-            info = plistlib.loads(plist_path.read_bytes())
-            matches = [str(pathlib.Path(e['mount-point']).resolve()) for e in info.get('system-entities',[]) if e.get('mount-point') and (pathlib.Path(e['mount-point']) / marker).is_file()]
-            if len(matches) != 1: raise SystemExit(f'Expected one {key} volume containing {marker}; found {matches}')
-            print(f'{var}={shlex.quote(matches[0])}')
-        PY
-        )"
-        trap 'hdiutil detach "$IOS27_OS_ROOT" -quiet || true; hdiutil detach "$IOS27_CRYPTEX_ROOT" -quiet || true' EXIT
-        if [[ "$DATA_SEED_SOURCE" == "os_skeleton" ]]; then
-          echo 'Generating a first-install 64 GiB APFS Data seed from the mounted 24B119 OS /private/var skeleton.'
-          SUDO=(env)
-          if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-            SUDO=(sudo -n env "PATH=$PATH")
-            echo 'Running the Data seed generator as root so daemon-owned OS directories are copied with their real ownership.'
-          else
-            echo '::warning::passwordless sudo is unavailable; running the Data seed generator as the runner user (unreadable daemon directories are created empty).'
-          fi
-          "${SUDO[@]}" python3 "$RUNNER_TEMP/make-marble-data-seed.py" "$IOS27_OS_ROOT" "$PRIVATE/data" \
-            --build 24B119 \
-            --profile "$DEVICE/profiles/marble-storage-24B119.json" \
-            --mkapfs "$DEVICE/scripts/mkapfs.py" \
-            --packed-ramdisk-dir "$DEVICE/ios27/sources/DarwinBoot/Test" \
-            --work-dir "$RUNNER_TEMP/ios27-data-seed-work" --force
-          python3 - "$PRIVATE/data/seed.json" "$DEVICE/profiles/marble-storage-24B119.json" <<'PY'
-        import json, pathlib, sys
-        seed = json.loads(pathlib.Path(sys.argv[1]).read_text())
-        profile = json.loads(pathlib.Path(sys.argv[2]).read_text())
-        if (seed['volume_uuid'].upper() != profile['data_volume_uuid'].upper()
-                or int(seed['logical_bytes']) != int(profile['data_logical_bytes'])
-                or seed.get('source_build') != '24B119'):
-            raise SystemExit('Generated Data seed identity or geometry differs from the marble-storage profile')
-        print('Data seed ready:', seed['volume_uuid'], seed['logical_bytes'],
-              'encoded_bytes=' + str(seed['encoded_bytes']), 'source_build=' + seed['source_build'])
-        PY
-        else
-          echo 'Using the private Data seed from the optional private inputs.'
-          python3 - "$PRIVATE/data/seed.json" "$DEVICE/profiles/marble-storage-24B119.json" <<'PY'
-        import json, pathlib, sys
-        seed = json.loads(pathlib.Path(sys.argv[1]).read_text())
-        profile_path = pathlib.Path(sys.argv[2])
-        profile = json.loads(profile_path.read_text())
-        profile['data_volume_uuid'] = seed['volume_uuid'].upper()
-        profile['data_logical_bytes'] = seed['logical_bytes']
-        profile_path.write_text(json.dumps(profile, indent=2) + '\n')
-        print('Data identity:', profile['data_volume_uuid'], profile['data_logical_bytes'])
+        MOUNTS="$ROOT/build/mounts.json"
+        if [[ -f "$MOUNTS" ]]; then
+          python3 - "$MOUNTS" <<'PY'
+        import json, subprocess, sys
+        for key, mount in json.load(open(sys.argv[1])).items():
+            print('detach', key, mount, flush=True)
+            subprocess.run(['/usr/bin/hdiutil', 'detach', mount, '-quiet'], check=False)
         PY
         fi
-        DSP="$DEVICE/.cache/firmware/marble/adsp2.mbn"
-        if [[ -f "$PRIVATE/firmware/dsp.bin" ]]; then DSP="$PRIVATE/firmware/dsp.bin"; fi
-        test -s "$DSP"
-        if [[ -s "$PRIVATE/identity.adt" ]]; then
-          IDENTITY_ARGS=(--identity-from-adt "$PRIVATE/identity.adt")
-        else
-          IDENTITY_ARGS=(--unique-chip-id "${UNIXNU_UNIQUE_CHIP_ID:-1a2b3c4d5e6f7788}")
-        fi
-        python3 - "$DEVICE/scripts/build_ios27_runtime.py" <<'PY'
-        import pathlib, sys
-        path = pathlib.Path(sys.argv[1])
-        src = path.read_text()
-        old = 'round(layout["logical_width"])}w-{round(layout["logical_height"])}h'
-        new = 'round(display["width_pixels"] / display["scale"])}w-{round(display["height_pixels"] / display["scale"])}h'
-        if src.count(old) == 1:
-            path.write_text(src.replace(old, new, 1))
-            print('Marble wallpaper screen class patched to native panel points (360w-800h@3x~iphone)')
-        elif src.count(new) == 1:
-            print('Marble wallpaper screen class already native panel points')
-        else:
-            raise SystemExit('build_ios27_runtime.py wallpaper screen expression not found exactly once')
-        PY
-        python3 "$DEVICE/scripts/build_ios27_runtime.py" --os-root "$IOS27_OS_ROOT" --cryptex-root "$IOS27_CRYPTEX_ROOT" --output "$OUTPUT/runtime" --gpu-addon "$OUTPUT/gpu/metal.gpuaddon"
-        python3 "$DEVICE/scripts/assemble_ios27_runtime.py" --root "$OUTPUT" --runtime "$OUTPUT/runtime" --output "$OUTPUT/runtime-payload" --wifi-firmware "$WIFI"
-        python3 "$DEVICE/scripts/pack_ios27.py" --root "$OUTPUT" --output "$OUTPUT/candidate" --runtime "$OUTPUT/runtime-payload" --addon "$OUTPUT/runtime-payload/runtime.gpuaddon" --owner-trust-cache "$OUTPUT/runtime-payload/owner.trustcache" --data-seed "$PRIVATE/data/Data.rdisk" --dsp "$DSP" --boot-arg bluetooth=0 "${IDENTITY_ARGS[@]}"
-        mkdir -p "$RUNNER_TEMP/ios27-image-export/device-assets"
-        cp "$OUTPUT/candidate/marble_ios27_temporary_boot.img" "$RUNNER_TEMP/ios27-image-export/"
-        cp "$OUTPUT/candidate/candidate.json" "$OUTPUT/kernel.fileset.json" "$RUNNER_TEMP/ios27-image-export/"
-        cp "$OUTPUT/candidate/root_manifest.bin" "$OUTPUT/candidate/storage_images.json" \
-          "$OUTPUT/candidate/KernelSeed.bin" "$RUNNER_TEMP/ios27-image-export/device-assets/"
-        cp "$PRIVATE/data/Data.rdisk" "$PRIVATE/data/seed.json" "$RUNNER_TEMP/ios27-image-export/device-assets/"
-        (
-          cd "$RUNNER_TEMP/ios27-image-export"
-          shasum -a 256 marble_ios27_temporary_boot.img candidate.json kernel.fileset.json device-assets/* > SHA256SUMS
-        )
-    - name: Publish install windows to GitHub Release
-      if: ${{ inputs.publish_install_windows }}
-      env:
-        GH_TOKEN: ${{ github.token }}
-        GH_REPO: ${{ github.repository }}
+    - name: Stage development image
       run: |
         set -euo pipefail
-        TAG="marble-ios27-24B119-install-windows"
-        EXPORT="$RUNNER_TEMP/ios27-image-export"
-        python3 - "$DEVICE/records/ios27-24B119/system-images.json" "$EXPORT" "$TAG" "$RUNNER_TEMP" <<'PY'
-        import json, os, pathlib, subprocess, sys, time
-        record, export, tag, temp = (pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]),
-                                     sys.argv[3], pathlib.Path(sys.argv[4]))
-        repo = os.environ['GH_REPO']
-        def gh(*args, check=True, capture_output=True):
-            return subprocess.run(['gh', '-R', repo, *args], check=check, text=True,
-                                  capture_output=True)
-        view = gh('release', 'view', tag, check=False)
-        if view.returncode:
-            gh('release', 'create', tag,
-               '--title', 'marble iOS 27.2 24B119 install windows',
-               '--notes', 'Rolling assets for installing the 24B119 OS/SystemOS windows on a marble phone. '
-                          'Large decrypted DMGs are split under 2 GiB; reassemble with: '
-                          'cat <name>.part-* > <name> and verify with install-windows.sha256.',
-               '--prerelease', '--latest=false')
-        assets = json.loads(gh('release', 'view', tag, '--json', 'assets').stdout or '{}').get('assets', [])
-        existing = {item['name']: item['size'] for item in assets}
-
-        def upload(path):
-            path = pathlib.Path(path)
-            for attempt in range(3):
-                result = gh('release', 'upload', tag, str(path), '--clobber', check=False)
-                if result.returncode == 0:
-                    print('uploaded', path.name, path.stat().st_size, flush=True)
-                    return
-                print('upload failed for', path.name, 'attempt', attempt + 1, result.stderr[-1500:], flush=True)
-                time.sleep(5)
-            raise SystemExit('could not upload ' + path.name)
-
-        small = {}
-        for path in sorted(export.rglob('*')):
-            if path.is_file() and path.name != 'SHA256SUMS':
-                small[path.name] = path
-        manifest = []
-        images = json.loads(record.read_text())['images']
-        chunk = 1800 * 1024 * 1024
-        part_dir = temp / 'ios27-release-parts'
-        part_dir.mkdir(parents=True, exist_ok=True)
-        for key in ('OS', 'Cryptex1,SystemOS'):
-            item = images[key]
-            source = pathlib.Path(item['path'])
-            size = source.stat().st_size
-            if size != item['bytes']:
-                raise SystemExit('source size differs from record: ' + str(source))
-            manifest.append(f"{item['sha256']}  {source.name}")
-            count = (size + chunk - 1) // chunk
-            for index in range(count):
-                part = part_dir / f'{source.name}.part-{index:02d}'
-                need = min(chunk, size - index * chunk)
-                if existing.get(part.name) == need:
-                    print('release already has', part.name, need, flush=True)
-                else:
-                    with source.open('rb') as reader, part.open('wb') as writer:
-                        reader.seek(index * chunk)
-                        remaining = need
-                        while remaining:
-                            data = reader.read(min(8 << 20, remaining))
-                            if not data:
-                                raise SystemExit('short read from ' + str(source))
-                            writer.write(data)
-                            remaining -= len(data)
-                    upload(part)
-                    part.unlink(missing_ok=True)
-        small['install-windows.sha256'] = part_dir / 'install-windows.sha256'
-        small['install-windows.sha256'].write_text('\n'.join(manifest) + '\n')
-        for name, path in small.items():
-            upload(path)
-        print('Release:', tag, 'assets:', len(existing))
-        PY
-
-    - name: Collect packaging diagnostics
+        STAGE="$RUNNER_TEMP/universal-image-export"
+        rm -rf "$STAGE"; mkdir -p "$STAGE/development" "$STAGE/build"
+        cp "$ROOT/development/marble.img" "$ROOT/development/kernel.macho" "$ROOT/development/image.json" \
+          "$STAGE/development/"
+        [[ -f "$ROOT/build/kernel/kernel.fileset.json" ]] && cp "$ROOT/build/kernel/kernel.fileset.json" "$STAGE/build/"
+        [[ -f "$ROOT/build/runtime/report.json" ]] && cp "$ROOT/build/runtime/report.json" "$STAGE/build/runtime-report.json"
+        [[ -f "$ROOT/build/runtime/air-cache-system.json" ]] && cp "$ROOT/build/runtime/air-cache-system.json" "$STAGE/build/"
+        mkdir -p "$STAGE/userspace/runtime"
+        cp "$RUNNER_TEMP/nm-dl/NativeAdrenoMetal.bundle.tar" "$RUNNER_TEMP/nm-dl/NativeMetal.commit" "$STAGE/userspace/"
+        cp "$RUNNER_TEMP/nm-dl/runtime/"* "$STAGE/userspace/runtime/"
+        (cd "$STAGE" && shasum -a 256 development/* userspace/Native* userspace/runtime/* > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+        cat "$STAGE/SHA256SUMS"
+    - name: Collect build diagnostics
       if: ${{ failure() }}
+      shell: bash
       run: |
         set -euo pipefail
-        PRIVATE="$RUNNER_TEMP/ios27-private-inputs"
-        DIAG="$RUNNER_TEMP/ios27-image-export/diagnostics"
+        DIAG="$RUNNER_TEMP/universal-image-export/diagnostics"
         mkdir -p "$DIAG"
-        for log in "$OUTPUT"/logs/*.log "$OUTPUT"/candidate/firmware/build.log "$OUTPUT"/firmware/build.log "$OUTPUT"/wifi-userspace-fetch.log; do
-          [[ -f "$log" ]] || continue
-          cp "$log" "$DIAG/"
-          echo "===== $log (last 160 lines) ====="
-          tail -n 160 "$log"
+        if [[ -f "$ROOT/build/build.log" ]]; then
+          cp "$ROOT/build/build.log" "$DIAG/"
+          echo "===== build.log (last 120 lines) ====="
+          tail -n 120 "$ROOT/build/build.log"
+        fi
+        if [[ -d "$ROOT/build/kernel" ]]; then
+          find "$ROOT/build/kernel" -maxdepth 3 -type f \( -name '*.log' -o -name 'build-report.json' \) -print0 \
+            | while IFS= read -r -d '' log; do cp "$log" "$DIAG/$(echo "$log" | tr '/' '_')"; done
+          ls "$ROOT/build/kernel"/*.log 2>/dev/null | head -40 || true
+          for log in "$ROOT"/build/kernel/*.log; do
+            [[ -f "$log" ]] || continue
+            echo "===== $log ====="; tail -n 40 "$log" || true
+          done
+        fi
+        for report in "$ROOT/build/kernel/prelink/records/prelink-mapping.json" "$ROOT/build/kernel/kernel.fileset.json" \
+            "$ROOT/inputs/sdk/tree/build/xnu/fileset-reference/reference-input.json"; do
+          [[ ! -f "$report" ]] || cp "$report" "$DIAG/"
         done
-        for file in "$OUTPUT/runtime/report.json" "$OUTPUT/runtime/runtime.json" "$OUTPUT/runtime-payload/report.json" "$OUTPUT/candidate/candidate.json" "$PRIVATE/data/seed.json"; do
-          [[ -f "$file" ]] && cp "$file" "$DIAG/" || true
-        done
-    - name: Upload full image outputs
+        [[ -f "$ROOT/build/runtime/report.json" ]] && cp "$ROOT/build/runtime/report.json" "$DIAG/" || true
+        [[ -f "$ROOT/build/runtime/air-cache-system.json" ]] && cp "$ROOT/build/runtime/air-cache-system.json" "$DIAG/" || true
+        [[ -f "$ROOT/build/firmware-platform.log" ]] && cp "$ROOT/build/firmware-platform.log" "$DIAG/" || true
+        [[ -f "$ROOT/inputs-sdk-report.json" ]] && cp "$ROOT/inputs-sdk-report.json" "$DIAG/" || true
+        [[ -f "$ROOT/inputs-sys-report.json" ]] && cp "$ROOT/inputs-sys-report.json" "$DIAG/" || true
+    - name: Upload development image
       if: ${{ always() }}
       uses: actions/upload-artifact@v4
       with:
-        name: marble-ios27-full_image-${{ github.run_id }}
-        path: ${{ runner.temp }}/ios27-image-export/
+        name: marble-os27-${{ job.status == 'success' && 'image' || 'diagnostics' }}-${{ github.run_id }}
+        path: ${{ runner.temp }}/universal-image-export/
         if-no-files-found: warn
         retention-days: 7
+        overwrite: true
