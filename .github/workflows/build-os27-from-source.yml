@@ -1,9 +1,15 @@
-name: Build marble iOS 27 kernel and NativeMetal
+name: Build marble iOS 27 with side button and power changes
 run-name: |-
   marble iOS 27 / ${{ inputs.board_only && 'board only' || inputs.release_dmgs && 'DMG draft' || 'kernel + NativeMetal + image' }}
 on:
   workflow_dispatch:
     inputs:
+      board_mode:
+        description: 120 Hz Wi-Fi build with side button recovery and CPU/GPU DVFS
+        required: false
+        type: choice
+        options: [debug, native-panel, apple-usb]
+        default: debug
       release_dmgs:
         description: Only upload verified 24C101 DMG parts to a new draft Release. No kernel build.
         required: false
@@ -2749,6 +2755,40 @@ jobs:
             raise SystemExit('Upstream kernel entry changed')
         patched = source.replace(old, new).replace(imports, '').replace(
             entry, entry + '    import build_board as board\n    import kernel_toolchain as k\n')
+        # The 24C101 runtime starts without a preinstalled set of timing and haptic
+        # profiles. Install the system's N104 resources under the D83 UI identity.
+        profiles = '''
+        def install_ci_profiles(files, info):
+            profile = json.loads((DEVICE / 'profiles/wallpaper.json').read_text())
+            if (SYSTEM['build'], profile['event_timing_source_product'], profile['target_type']) != ('24C101', 'N104', 'D83'):
+                raise ValueError('Review system timing profiles for the new build or UI identity')
+            timing = system / 'System/Library/EventTimingProfiles'
+            haptics = system / 'Library/Audio/Tunings/N104/Haptics'
+            sources = {f'event-timing/D83.{kind}.plist': timing / f'N104.{kind}.plist'
+                       for kind in ('Default', 'Touch')}
+            sources.update({'haptics-tunings/D83/Haptics/' + p.name: p for p in haptics.iterdir() if p.is_file()})
+            if len(sources) != 32 or 'haptics-tunings/D83/Haptics/hapticengineconfig.plist' not in sources:
+                raise ValueError('Expected two timing profiles and 30 haptic resources from 24C101')
+            originals, packaged = {}, {}
+            for name, path in sorted(sources.items()):
+                data = path.read_bytes()
+                checksum = hashlib.sha256(data).hexdigest()
+                originals[path.relative_to(system).as_posix()] = checksum
+                packaged[name] = checksum
+                files[name] = (0o644, data)
+            # Hash of the sorted path -> SHA-256 map from 141-82289-106.dmg.
+            fingerprint = hashlib.sha256(json.dumps(originals, sort_keys=True).encode()).hexdigest()
+            if fingerprint != 'b78b0a8fd7416e9fff22ba402f908781ae1320797f2e230afc67c1f8a9f66b12':
+                raise ValueError('Unexpected N104 timing or haptic data')
+            info['board_profiles'] = dict(source='N104', target='D83', source_manifest_sha256=fingerprint,
+                                          files=packaged)
+            info['appsync'] = False  # board-services-v1 supplies no AppSync binaries.
+
+        '''
+        hook, build = '    install_wallpapers(files, info)\n', 'def runtime_build():\n'
+        if patched.count(hook) != 1 or patched.count(build) != 1:
+            raise SystemExit('Unexpected board resource installation step')
+        patched = patched.replace(build, profiles + build).replace(hook, hook + '    install_ci_profiles(files, info)\n')
         compile(patched, str(path), 'exec')
         path.write_text(patched)
         PY
@@ -2759,7 +2799,7 @@ jobs:
         export PATH="$HOME/.cargo/bin:$PATH"
         export NM_REVISION="$(git -C "$WS/work/upstream/NativeMetal" rev-parse HEAD)"
         python3 -u - > "$ROOT/build/native-userspace.log" 2>&1 <<'PY' || { tail -n 140 "$ROOT/build/native-userspace.log"; exit 1; }
-        import json, os, subprocess
+        import hashlib, json, os, subprocess
         from build_device import runtime_build, runtime
         from target import BUILD, SYSTEM, digest
         from prepare_shaders import prepare
@@ -2779,6 +2819,13 @@ jobs:
                 plugin['zero_vulkan'] is not True or plugin['abi'] != meta['abi'] or plugin['build'] != meta['build']):
             raise SystemExit('Inconsistent NativeMetal build or runtime metadata')
         files = unpack_addon(addon)
+        profiles = meta['board_profiles']['files']
+        if meta['files'] != len(files) or len(profiles) != 32 or meta['appsync'] is not False:
+            raise SystemExit('Incomplete marble runtime report')
+        for key, checksum in profiles.items():
+            mode, data = files[key]
+            if mode != 0o644 or hashlib.sha256(data).hexdigest() != checksum:
+                raise SystemExit('Packaged board resource changed: ' + key)
         for name in ('NativeAdrenoMetal', 'MarblePhoneUI.dylib', 'MarblePowerThreads.dylib',
                      'Info.plist', 'gpu-build.json', 'air-cache.nmpack'):
             path = bundle/name
@@ -3198,6 +3245,109 @@ jobs:
       run: |
         set -euo pipefail
         cd "$DEVICE/scripts"
+        python3 - "$DEVICE" <<'PY'
+        import sys,hashlib,base64,zlib,subprocess
+        from pathlib import Path
+        root=Path(sys.argv[1])
+        sources={"package/MarbleButtonReports.h": "b309dc6649b9360598205bbef99ad17f2d689be34152de4e44051313eb612771", "package/NativeHomeInput.cpp": "09d3d28c27b461597a540919d7c28aa48f0d6c2d776429de82f417619130d834", "package/MarbleCpu.cpp": "0335dea2e2609505d32d600aaf41d61b75f9596e8304b04871a3d99f3649db1c", "package/MarbleCpuIdlePolicy.h": "da4ba4df56ee30cc53045461bd565a19b6e60d8ae0a7c1f40338e91bb129eb7d", "package/MarbleGmu.cpp": "ffb485936f59cfd241a9978546e83f57437f46f3f682a85479c1a55b8f675c8d", "scripts/pack_device.py": "4557d2ca0f88345cbe6a64600542041198b181a2fa865baad3a19335778d349f"}
+        for name,digest in sources.items():
+            if hashlib.sha256((root/name).read_bytes()).hexdigest()!=digest:
+                raise ValueError('Expected pinned 5b99cfbc source: '+name)
+        patch=zlib.decompress(base64.b64decode((
+            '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'
+        )))
+        if hashlib.sha256(patch).hexdigest()!='0bf6164d7e8b2854539981cb827ca9b1729e03261b90030161b147f89f1d31ab':raise ValueError('board patch digest')
+        for opts in (['--check'],[]):subprocess.run(['git','apply','--whitespace=error',*opts,'-'],input=patch,cwd=root,check=True)
+        print('Applied 24C101 side button, CPU, GPU and packer changes',hashlib.sha256(patch).hexdigest())
+        PY
         python3 -u -c 'from build_device import kernel_build; kernel_build()' > "$ROOT/build/build.log" 2>&1 || {
           tail -n 180 "$ROOT/build/build.log"; exit 1; }
         python3 - <<'PY'
@@ -3328,15 +3478,62 @@ jobs:
         echo "UEFI apps + platform FD ready ($size bytes)"
         ls -la "$ROOT/inputs/firmware/uefi"
     - name: Pack test image from the exported kernel and userspace
+      env:
+        MARBLE_PROFILE: ${{ inputs.board_mode }}
       run: |
         set -euo pipefail
         cd "$DEVICE/scripts"
         export MARBLE_OUTPUT="$ROOT"
         export PATH="$HOME/.cargo/bin:$PATH"
-        python3 -u -c 'from build_device import pack; pack()' >> "$ROOT/build/build.log" 2>&1 || {
-          tail -n 250 "$ROOT/build/build.log"
-          exit 1
-        }
+        python3 -u - >> "$ROOT/build/build.log" 2>&1 <<'PY' || { tail -n 250 "$ROOT/build/build.log"; exit 1; }
+        import json, tomllib
+        from build_device import pack, runtime
+        from target import DEVICE, OUTPUT
+        meta = json.loads((runtime/'report.json').read_text())
+        if meta.get('appsync') is not False or len(meta['board_profiles']['files']) != 32:
+            raise SystemExit('Expected the 24C101 board services runtime')
+        # Select the Wi-Fi profile for this pack only. Restore the original file on failure.
+        path = DEVICE/'board.toml'
+        original = path.read_bytes()
+        args = tomllib.loads(original.decode())['payload']['kernel_args']
+        if args.count('appsync=1') != 1 or sum(a.startswith('appsync=') for a in args) != 1:
+            raise SystemExit('Unexpected AppSync boot selection')
+        args[args.index('appsync=1')] = 'appsync=0'
+        updated = original.replace(b'"appsync=1"', b'"appsync=0"')
+        if original.count(b'"appsync=1"') != 1 or tomllib.loads(updated.decode())['payload']['kernel_args'] != args:
+            raise SystemExit('Unable to select the board services boot arguments')
+        import os
+        mode = os.environ['MARBLE_PROFILE']
+        if mode not in ('debug','native-panel','apple-usb'):
+            raise ValueError('Unknown board profile')
+        for token in ('marble-modem=1','marble-online=1','marble-ipa-stage=98'):
+            if args.count(token) != 1: raise ValueError(token)
+            args.remove(token)
+        old_jobs='sheng-disable-jobs=com.apple.fairplayd.H2,com.apple.lskdd'
+        args[args.index(old_jobs)]='sheng-disable-jobs=com.apple.CommCenter,org.unixnu.marble.cellular,com.apple.fairplayd.H2,com.apple.lskdd'
+        if mode!='debug':args[args.index('marble-native-services=0')]='marble-native-services=1'
+        if mode=='apple-usb':
+            args[args.index('cpus=7')]='cpus=8'
+            args[args.index('rootstage-runtime-usb=3')]='rootstage-runtime-usb=0'
+        if len(' '.join(args).encode())>=1000 or not {'marble-power=1','marble-sleep=1','sheng-vsync=120','sheng-vsync-fixed=1','appsync=0','marble-wifi-service=1'}.issubset(args):
+            raise ValueError('Unexpected boot argument size or policy')
+        if any(('watchdog' in token or 'rebuild-ls' in token) for token in args):
+            raise ValueError('Unexpected debug options')
+        begin=original.index(b'"kernel_args" = [')
+        end=original.index(b']',begin)+1
+        updated=original[:begin]+b'"kernel_args" = '+json.dumps(args).encode()+original[end:]
+        expected=tomllib.loads(original.decode())
+        expected['payload']['kernel_args']=args
+        if tomllib.loads(updated.decode())!=expected:
+            raise ValueError('Non-argument profile change')
+        try:
+            path.write_bytes(updated)
+            pack()
+        finally:
+            path.write_bytes(original)
+        if json.loads((OUTPUT/'image.json').read_text())['boot_args'] != ' '.join(args):
+            raise SystemExit('Boot arguments differ from the selected runtime')
+        PY
         tail -n 30 "$ROOT/build/build.log"
         ls -la "$ROOT/development"
         python3 - "$ROOT/development/image.json" <<'PY'
@@ -3354,6 +3551,11 @@ jobs:
                            'owner_trust_cache_sha256': exports/'nm-dl/runtime/owner.trustcache'}.items():
             if report[name] != digest(path):
                 raise SystemExit(f'Packaged image and exported inputs differ: {name}')
+        native=os.environ['MARBLE_PROFILE']=='apple-usb'
+        if (report['usb_owner']!=('kernel' if native else 'firmware-resident') or report['panel_hz']!=120 or
+                report['cellular_enabled'] or report['watchdog_disabled'] or
+                len(report['enabled_cpu_affinities'])!=(8 if native else 7)):
+            raise ValueError('Wrong USB mode, modem, watchdog or display')
         if report['kernel_sha256'] != digest(root/'development/kernel.macho') or report['system_build'] != '24C101':
             raise SystemExit('Wrong kernel or system recorded in the development image')
         for key in ('target', 'image', 'image_sha256', 'delivery', 'data_uuid', 'data_logical_bytes',
