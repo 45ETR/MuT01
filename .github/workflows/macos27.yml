@@ -1,0 +1,204 @@
+name: macOS 27.3 kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      steps:
+        description: "Build stage"
+        required: true
+        type: choice
+        options:
+          - kernel
+          - kernel payload
+        default: kernel
+      xcode:
+        description: "Xcode version on the macos-26 runner"
+        required: true
+        default: "26.6"
+      ipsw_url:
+        description: "Optional override for the profile IPSW"
+        required: false
+        default: ""
+      skip_setup:
+        description: "Apply UniXNU payload skip-setup transformation to the supplied Data seed"
+        required: true
+        type: boolean
+        default: false
+      upload_payload:
+        description: "Upload payload.img, which contains the device chip ID and may contain the private Data seed"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: marble-macos27-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+  DEVICE_DIR: ${{ github.workspace }}/device
+  DEFCONFIG: marble_macos_defconfig
+
+jobs:
+  kernel:
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer
+      UNIXNU_IPSW: ${{ inputs.ipsw_url }}
+    steps:
+      - name: Check out UniXNU
+        uses: actions/checkout@v7
+        with:
+          repository: UniXNU/UniXNU
+          ref: 71400b5663ccb793ef4cea7302d488645011dd61
+          path: unixnu
+          persist-credentials: false
+
+      - name: Check out marble device tree
+        uses: actions/checkout@v7
+        with:
+          path: device
+          persist-credentials: false
+
+      - name: Overlay the pinned macOS profile
+        run: |
+          rm -rf "unixnu/profiles/arch/arm64e"
+          mkdir -p "unixnu/profiles/arch"
+          cp -R "device/profiles/arch/arm64e" "unixnu/profiles/arch/arm64e"
+          rm -rf "unixnu/profiles/os/macos-27.3-26C5035r"
+          mkdir -p "unixnu/profiles/os"
+          cp -R "device/profiles/os/macos-27.3-26C5035r" "unixnu/profiles/os/macos-27.3-26C5035r"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Prepare CI source overrides
+        run: python3 device/scripts/prepare_ci_sources.py
+
+      - name: Validate the macOS device configuration
+        run: |
+          python3 device/scripts/check_macos27_config.py
+          test -d "$DEVELOPER_DIR"
+          test -f "$DEVICE_DIR/board.toml"
+          test -f "$DEVICE_DIR/configs/$DEFCONFIG"
+
+      - name: Install host tools
+        run: |
+          brew install llvm@22 lld@22 mtools dtc unifdef
+          echo "$(brew --prefix llvm@22)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld@22)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
+
+      - name: Report toolchain and disk space
+        run: |
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --sdk macosx --show-sdk-version
+          python3 --version
+          brew list --versions llvm@22 lld@22
+          clang --version
+          ld.lld --version
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Configure macOS 27.3
+        working-directory: unixnu
+        run: |
+          args=(defconfig "$DEFCONFIG" -D "$DEVICE_DIR" --os macos-27)
+          ./unixnu "${args[@]}"
+          # Kernel-only fetch keeps the runner's disk use bounded. The build step
+          # resolves the same references again if a component is still missing.
+          ./unixnu fetch xnu libplatform libdispatch AvailabilityVersions libpthread corecrypto-2023 IOStorageFamily --os macos-27
+          ./unixnu ipsw info --os macos-27
+          ./unixnu status --json --os macos-27 > "$GITHUB_WORKSPACE/macos27-status.json"
+
+      - name: Build kernel
+        working-directory: unixnu
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: ./unixnu build kernel --os macos-27
+
+      - name: Build payload
+        if: ${{ inputs.steps == 'kernel payload' }}
+        working-directory: unixnu
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          DATA_SEED_URL: ${{ secrets.MACOS27_DATA_SEED_URL }}
+          DATA_SEED_SHA256: ${{ secrets.MACOS27_DATA_SEED_SHA256 }}
+          SKIP_SETUP: ${{ inputs.skip_setup }}
+        run: |
+          if [ -n "$UNIXNU_UNIQUE_CHIP_ID" ]; then echo "::add-mask::$UNIXNU_UNIQUE_CHIP_ID"; fi
+          if [ -n "$DATA_SEED_URL" ]; then echo "::add-mask::$DATA_SEED_URL"; fi
+          if [ -n "$DATA_SEED_SHA256" ]; then echo "::add-mask::$DATA_SEED_SHA256"; fi
+          test -n "$UNIXNU_UNIQUE_CHIP_ID" || { echo "UNIXNU_UNIQUE_CHIP_ID is required for payload"; exit 1; }
+          if [ -n "$DATA_SEED_URL" ]; then
+            [[ "$DATA_SEED_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "MACOS27_DATA_SEED_SHA256 must be set to 64 lowercase hex digits with MACOS27_DATA_SEED_URL"; exit 1; }
+            if ! curl --fail --location --retry 3 --silent "$DATA_SEED_URL" -o "$RUNNER_TEMP/data.dbr" 2>"$RUNNER_TEMP/data-seed-download.log"; then
+              echo "Data seed download failed; private details were kept in runner temp"
+              exit 1
+            fi
+            python3 - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import re
+          expected = os.environ["DATA_SEED_SHA256"]
+          if not re.fullmatch(r"[0-9a-f]{64}", expected):
+              raise SystemExit("Data seed SHA-256 verification failed")
+          actual = hashlib.sha256((Path(os.environ["RUNNER_TEMP"]) / "data.dbr").read_bytes()).hexdigest()
+          if actual != expected:
+              raise SystemExit("Data seed SHA-256 verification failed")
+          print("Data seed SHA-256 verified")
+          PY
+            unset DATA_SEED_URL DATA_SEED_SHA256
+            payload_args=(build payload --os macos-27 --data-ramdisk "$RUNNER_TEMP/data.dbr")
+            if [ "$SKIP_SETUP" = "true" ]; then payload_args+=(--skip-setup); fi
+            ./unixnu "${payload_args[@]}"
+          else
+            test -z "$DATA_SEED_SHA256" || { echo "MACOS27_DATA_SEED_URL must be set when MACOS27_DATA_SEED_SHA256 is set"; exit 1; }
+            test "$SKIP_SETUP" != "true" || { echo "skip_setup requires a verified Data seed"; exit 1; }
+            unset DATA_SEED_URL DATA_SEED_SHA256
+            ./unixnu build payload --os macos-27
+          fi
+
+      - name: Upload stage-0 kernel
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: marble-macos27-kernel-${{ github.run_attempt }}
+          path: |
+            unixnu/out/marble/macos-27.3-26C5035r/marble_macos/kernel/kernel.macho
+            unixnu/out/marble/macos-27.3-26C5035r/marble_macos/kernel/kernel.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload payload with explicit opt-in
+        if: ${{ success() && inputs.steps == 'kernel payload' && inputs.upload_payload }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: marble-macos27-payload-${{ github.run_attempt }}
+          path: |
+            unixnu/out/marble/macos-27.3-26C5035r/marble_macos/payload/payload.img
+            unixnu/out/marble/macos-27.3-26C5035r/marble_macos/payload/payload.json
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload text logs and status
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: marble-macos27-logs-${{ github.run_attempt }}
+          path: |
+            unixnu/out/**/logs/*.log
+            macos27-status.json
+          if-no-files-found: warn
+          retention-days: 7
