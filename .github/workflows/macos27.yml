@@ -143,10 +143,58 @@ jobs:
 
       - name: Validate the macOS device configuration
         run: |
-          python3 device/scripts/check_macos27_config.py
+          python3 - <<'PY'
+          from pathlib import Path
+          import tomllib
+
+          root = Path("device")
+          required_files = (
+              "board.toml",
+              "configs/marble_macos_defconfig",
+              "socs/sm7475/configs/sm7475.config",
+              "profiles/arch/arm64e/profile.toml",
+              "profiles/arch/arm64e/configs/common.config",
+              "profiles/arch/arm64e/patches/xnu/series",
+              "profiles/os/macos-27.3-26C5035r/profile.toml",
+              "profiles/os/macos-27.3-26C5035r/configs/macos.config",
+              "profiles/os/macos-27.3-26C5035r/patches/xnu/series",
+          )
+          missing = [name for name in required_files if not (root / name).is_file()]
+          if missing:
+              raise SystemExit("required marble macOS inputs are missing: " + ", ".join(missing))
+
+          board = tomllib.loads((root / "board.toml").read_text(encoding="utf-8"))
+          profile = tomllib.loads(
+              (root / "profiles/os/macos-27.3-26C5035r/profile.toml").read_text(encoding="utf-8")
+          )
+          arch = tomllib.loads(
+              (root / "profiles/arch/arm64e/profile.toml").read_text(encoding="utf-8")
+          )
+          identity = board.get("board", {})
+          if identity.get("name") != "marble" or identity.get("soc") != "SM7475":
+              raise SystemExit("board.toml is not configured for marble/SM7475")
+          if identity.get("os_profile") != "macos-27.3-26C5035r":
+              raise SystemExit("board.toml does not select macos-27.3-26C5035r")
+          os_info = profile.get("os", {})
+          ipsw = profile.get("ipsw", {})
+          if os_info.get("name") != "macos-27.3-26C5035r" or ipsw.get("product") != "Mac17,11" or ipsw.get("build") != "26C5035r":
+              raise SystemExit("staged macOS profile is not Mac17,11 build 26C5035r")
+          arch_info = arch.get("arch", {})
+          if arch_info.get("name") != "arm64e" or arch_info.get("page_size") != 4096:
+              raise SystemExit("staged arm64e profile must use 4 KiB pages")
+          config = (root / "configs/marble_macos_defconfig").read_text(encoding="utf-8")
+          for option in (
+              "CONFIG_XNU_BUILD_ARCHIVES=y",
+              "CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y",
+              "CONFIG_XNU_DT_PANIC_REGION=y",
+          ):
+              if option not in config:
+                  raise SystemExit(f"stage-0 defconfig is missing {option}")
+          if "CONFIG_XNU_EXTRA_LD_ARCHIVES" in config or "CONFIG_XNU_ARM64_16K_PAGES" in config:
+              raise SystemExit("stage-0 defconfig contains an unqualified archive or 16 KiB page setting")
+          print("marble macOS 27.3 stage-0 inputs validated")
+          PY
           test -d "$DEVELOPER_DIR"
-          test -f "$DEVICE_DIR/board.toml"
-          test -f "$DEVICE_DIR/configs/$DEFCONFIG"
 
       - name: Install host tools
         run: |
