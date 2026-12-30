@@ -84,7 +84,46 @@ jobs:
           python-version: "3.14"
 
       - name: Prepare CI source overrides
-        run: python3 device/scripts/prepare_ci_sources.py
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import tomllib
+
+          root = Path("device")
+          feeds = tomllib.loads((root / "feeds.toml").read_text(encoding="utf-8"))
+          origins_path = root / "source_origins.json"
+          origins = {}
+          if origins_path.is_file():
+              origins = {
+                  item["name"]: item
+                  for item in json.loads(origins_path.read_text(encoding="utf-8")).get("sources", [])
+              }
+
+          lines = [
+              "# Generated in CI. Local developer checkouts remain in feeds.toml.",
+              "# This file is ignored by Git and is safe to replace.",
+          ]
+          count = 0
+          for source in feeds.get("source", []):
+              if not source.get("git"):
+                  continue
+              lines += [
+                  "",
+                  "[[source]]",
+                  f"name = {json.dumps(source['name'])}",
+                  f"kind = {json.dumps(source['kind'])}",
+                  f"git = {json.dumps(source['git'])}",
+              ]
+              commit = origins.get(source["name"], {}).get("upstream_commit")
+              if commit:
+                  lines.append(f"commit = {json.dumps(commit)}")
+              count += 1
+
+          local = root / "local.toml"
+          local.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print(f"wrote {local} with {count} Git source overrides")
+          PY
 
       - name: Validate the macOS device configuration
         run: |
