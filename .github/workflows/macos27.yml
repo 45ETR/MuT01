@@ -64,16 +64,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: ${{ github.repository }}
-          ref: ${{ github.sha }}
+          ref: macos27.3-marble
           path: device
-          persist-credentials: false
-
-      - name: Check out pinned marble source manifest fallback
-        uses: actions/checkout@v7
-        with:
-          repository: FoXLinne/UniXNU_marble
-          ref: 5ae9297fa2a7a1c86eb8ceb2b056e357c2b841b6
-          path: marble-source-base
           persist-credentials: false
 
       - name: Stage the pinned macOS profile from UniXNU
@@ -99,22 +91,17 @@ jobs:
           import tomllib
 
           root = Path("device")
-          fallback = Path("marble-source-base")
           feeds_path = root / "feeds.toml"
           if not feeds_path.is_file():
-              feeds_path = fallback / "feeds.toml"
-          if not feeds_path.is_file():
-              raise SystemExit("feeds.toml is missing from device checkout and pinned marble baseline")
+              raise SystemExit("feeds.toml is missing from macos27.3-marble device branch")
           feeds = tomllib.loads(feeds_path.read_text(encoding="utf-8"))
           origins_path = root / "source_origins.json"
           if not origins_path.is_file():
-              origins_path = fallback / "source_origins.json"
-          origins = {}
-          if origins_path.is_file():
-              origins = {
-                  item["name"]: item
-                  for item in json.loads(origins_path.read_text(encoding="utf-8")).get("sources", [])
-              }
+              raise SystemExit("source_origins.json is missing from macos27.3-marble device branch")
+          origins = {
+              item["name"]: item
+              for item in json.loads(origins_path.read_text(encoding="utf-8")).get("sources", [])
+          }
 
           lines = [
               "# Generated in CI. Local developer checkouts remain in feeds.toml.",
