@@ -93,41 +93,43 @@ jobs:
           import tomllib
 
           root = Path("device")
-          feeds_path = root / "feeds.toml"
-          if not feeds_path.is_file():
-              raise SystemExit("feeds.toml is missing from macos27.3-marble device branch")
-          feeds = tomllib.loads(feeds_path.read_text(encoding="utf-8"))
-          origins_path = root / "source_origins.json"
-          if not origins_path.is_file():
-              raise SystemExit("source_origins.json is missing from macos27.3-marble device branch")
-          origins = {
-              item["name"]: item
-              for item in json.loads(origins_path.read_text(encoding="utf-8")).get("sources", [])
-          }
+          board_path = root / "board.toml"
+          if not board_path.is_file():
+              raise SystemExit("board.toml is missing from the device checkout")
+          board = tomllib.loads(board_path.read_text(encoding="utf-8"))
+          soc_name = board.get("board", {}).get("soc_source")
+          if not soc_name:
+              raise SystemExit("board.toml does not declare board.soc_source")
+          soc_path = root / "socs" / soc_name
+          if not soc_path.is_dir():
+              raise SystemExit(f"board SoC source is missing: {soc_path}")
 
-          lines = [
-              "# Generated in CI. Local developer checkouts remain in feeds.toml.",
-              "# This file is ignored by Git and is safe to replace.",
+          catalog_path = Path("unixnu/components.toml")
+          if not catalog_path.is_file():
+              raise SystemExit("pinned UniXNU checkout is missing components.toml")
+          catalog = tomllib.loads(catalog_path.read_text(encoding="utf-8")).get("component", [])
+          components = board.get("os_overrides", {}).get("macos-27.3-26C5035r", {}).get("components", {}).get("include", [])
+          specs = {item.get("id"): item for item in catalog}
+          unpinned = [
+              name for name in components
+              if name not in specs or not specs[name].get("repository") or not specs[name].get("revision")
           ]
-          count = 0
-          for source in feeds.get("source", []):
-              if not source.get("git"):
-                  continue
-              lines += [
-                  "",
-                  "[[source]]",
-                  f"name = {json.dumps(source['name'])}",
-                  f"kind = {json.dumps(source['kind'])}",
-                  f"git = {json.dumps(source['git'])}",
-              ]
-              commit = origins.get(source["name"], {}).get("upstream_commit")
-              if commit:
-                  lines.append(f"commit = {json.dumps(commit)}")
-              count += 1
+          if unpinned:
+              raise SystemExit("pinned UniXNU components are missing repository/revision: " + ", ".join(unpinned))
 
+          # UniXNU resolves selected component repositories and exact commits from
+          # its pinned components.toml. local.toml only identifies the device SoC.
+          lines = [
+              "# Generated in CI. Component sources and revisions come from pinned UniXNU.",
+              "",
+              "[[source]]",
+              f"name = {json.dumps(soc_name)}",
+              'kind = "soc"',
+              f"local = {json.dumps((Path('socs') / soc_name).as_posix())}",
+          ]
           local = root / "local.toml"
           local.write_text("\n".join(lines) + "\n", encoding="utf-8")
-          print(f"wrote {local} with {count} Git source overrides")
+          print(f"wrote {local} with SoC {soc_name}; validated {len(components)} pinned UniXNU components")
           PY
 
       - name: Validate the macOS device configuration
