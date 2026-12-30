@@ -68,16 +68,15 @@ jobs:
           path: device
           persist-credentials: false
 
-      - name: Overlay the pinned macOS profile
+      - name: Stage the pinned macOS profile from UniXNU
         run: |
-          test -d "device/profiles/arch/arm64e" || { echo "marble checkout ${{ github.sha }} is missing profiles/arch/arm64e"; exit 1; }
-          test -d "device/profiles/os/macos-27.3-26C5035r" || { echo "marble checkout ${{ github.sha }} is missing profiles/os/macos-27.3-26C5035r"; exit 1; }
-          rm -rf "unixnu/profiles/arch/arm64e"
-          mkdir -p "unixnu/profiles/arch"
-          cp -R "device/profiles/arch/arm64e" "unixnu/profiles/arch/arm64e"
-          rm -rf "unixnu/profiles/os/macos-27.3-26C5035r"
-          mkdir -p "unixnu/profiles/os"
-          cp -R "device/profiles/os/macos-27.3-26C5035r" "unixnu/profiles/os/macos-27.3-26C5035r"
+          test -d "unixnu/profiles/arch/arm64e" || { echo "pinned UniXNU checkout is missing profiles/arch/arm64e"; exit 1; }
+          test -d "unixnu/profiles/os/macos-27.3-26C5035r" || { echo "pinned UniXNU checkout is missing profiles/os/macos-27.3-26C5035r"; exit 1; }
+          mkdir -p "device/profiles/arch" "device/profiles/os"
+          rm -rf "device/profiles/arch/arm64e"
+          cp -R "unixnu/profiles/arch/arm64e" "device/profiles/arch/arm64e"
+          rm -rf "device/profiles/os/macos-27.3-26C5035r"
+          cp -R "unixnu/profiles/os/macos-27.3-26C5035r" "device/profiles/os/macos-27.3-26C5035r"
 
       - name: Set up Python
         uses: actions/setup-python@v7
