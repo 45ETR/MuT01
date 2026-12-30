@@ -63,11 +63,15 @@ jobs:
       - name: Check out marble device tree
         uses: actions/checkout@v7
         with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
           path: device
           persist-credentials: false
 
       - name: Overlay the pinned macOS profile
         run: |
+          test -d "device/profiles/arch/arm64e" || { echo "marble checkout ${{ github.sha }} is missing profiles/arch/arm64e"; exit 1; }
+          test -d "device/profiles/os/macos-27.3-26C5035r" || { echo "marble checkout ${{ github.sha }} is missing profiles/os/macos-27.3-26C5035r"; exit 1; }
           rm -rf "unixnu/profiles/arch/arm64e"
           mkdir -p "unixnu/profiles/arch"
           cp -R "device/profiles/arch/arm64e" "unixnu/profiles/arch/arm64e"
