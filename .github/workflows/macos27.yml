@@ -70,6 +70,177 @@ jobs:
           submodules: false
           persist-credentials: false
 
+      - name: Check out pinned marble hardware reference
+        uses: actions/checkout@v7
+        with:
+          repository: FoXLinne/UniXNU_marble
+          ref: 5ae9297fa2a7a1c86eb8ceb2b056e357c2b841b6
+          path: marble-hardware-base
+          submodules: false
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+
+      - name: Stage missing macOS device inputs
+        run: |
+          python3 - <<'PY'
+          import base64
+          from pathlib import Path
+          import re
+          import shutil
+
+          root = Path("device")
+          hardware = Path("marble-hardware-base")
+          board_path = root / "board.toml"
+          if not board_path.exists():
+              shutil.copy2(hardware / "board.toml", board_path)
+
+          source_soc = hardware / "socs/sm7475"
+          target_soc = root / "socs/sm7475"
+          if not source_soc.is_dir():
+              raise SystemExit("pinned marble hardware reference is missing socs/sm7475")
+          for source in source_soc.rglob("*"):
+              if not source.is_file():
+                  continue
+              destination = target_soc / source.relative_to(source_soc)
+              if not destination.exists():
+                  destination.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy2(source, destination)
+
+          revision_patches = {
+              "series": "IyBTb0MgcGF0Y2ggcGF0aHMgZm9yIHhudS0xMjM3Nywgb25lIHBlciBsaW5lIGluIGFwcGxpY2F0aW9uIG9yZGVyLg0Kc2hlbmctcGxhdGZvcm0tcG93ZXIucGF0Y2gNCm5hdGl2ZS1zbXAtc2Vjb25kYXJ5LnBhdGNoDQo=",
+              "sheng-platform-power.patch": "ZGlmZiAtLWdpdCBhL2JzZC9rZXJuL2JzZF9pbml0LmMgYi9ic2Qva2Vybi9ic2RfaW5pdC5jDQppbmRleCA2Nzk5ZWNmMC4uN2ZlYmFjYTYgMTAwNjQ0DQotLS0gYS9ic2Qva2Vybi9ic2RfaW5pdC5jDQorKysgYi9ic2Qva2Vybi9ic2RfaW5pdC5jDQpAQCAtNzc2LDYgKzc3NiwxMSBAQCBic2RfaW5pdCh2b2lkKQ0KIAlic2RfaW5pdF9rcHJpbnRmKCJjYWxsaW5nIGJzZF9idWZmZXJpbml0XG4iKTsNCiAJYnNkX2J1ZmZlcmluaXQoKTsNCiANCisjaWYgZGVmaW5lZChYTlVfU0hFTkdfUE1HUikgJiYgWE5VX1NIRU5HX1BNR1INCisJZXh0ZXJuIHZvaWQgc2hlbmdfcG1ncl9ydW4odm9pZCk7DQorCXNoZW5nX3BtZ3JfcnVuKCk7DQorI2VuZGlmDQorDQogCS8qDQogCSAqIEluaXRpYWxpemUgdGhlIGNhbGVuZGFyLg0KIAkgKi8NCg==",
+              "native-smp-secondary.patch": "ZGlmZiAtLWdpdCBhL29zZm1rL2FybTY0L3N0YXJ0LnMgYi9vc2Ztay9hcm02NC9zdGFydC5zDQppbmRleCBkNjZjNjE2Ny4uYWQ0Mzk1NjYgMTAwNjQ0DQotLS0gYS9vc2Ztay9hcm02NC9zdGFydC5zDQorKysgYi9vc2Ztay9hcm02NC9zdGFydC5zDQpAQCAtMTQ1LDggKzE0NSw4IEBAIExFWFQocmVzZXRfdmVjdG9yKQ0KIAlhZHJwCXgxOSwgRVhUKFJlc2V0SGFuZGxlckRhdGEpQHBhZ2UJCQkvLyBHZXQgYWRkcmVzcyBvZiB0aGUgcmVzZXQgaGFuZGxlciBkYXRhDQogCWFkZAkJeDE5LCB4MTksIEVYVChSZXNldEhhbmRsZXJEYXRhKUBwYWdlb2ZmDQogCW1ycwkJeDE1LCBNUElEUl9FTDEJCQkJCQkvLyBMb2FkIE1QSURSIHRvIGdldCBDUFUgbnVtYmVyDQotI2lmIEhBU19DTFVTVEVSDQotCWFuZAkJeDAsIHgxNSwgIzB4RkZGRgkJCQkJLy8gQ1BVIG51bWJlciBpbiBBZmZpbml0eTAsIGNsdXN0ZXIgSUQgaW4gQWZmaW5pdHkxDQorI2lmIEhBU19DTFVTVEVSIHx8IGRlZmluZWQoQkNNMjgzNykNCisJYW5kCQl4MCwgeDE1LCAjMHhGRkZGCQkJCQkvLyBDUFUgbnVtYmVyIGluIEFmZmluaXR5MCwgY2x1c3RlciBJRCBpbiBBZmZpbml0eTEgKFNNODU1MCBudW1iZXJzIGNvcmVzIGluIEFmZmluaXR5MSkNCiAjZWxzZQ0KIAlhbmQJCXgwLCB4MTUsICMweEZGCQkJCQkJLy8gQ1BVIG51bWJlciBpcyBpbiBNUElEUiBBZmZpbml0eSBMZXZlbCAwDQogI2VuZGlmDQo=",
+          }
+          revision_dir = target_soc / "patches/xnu-12377"
+          for name, encoded in revision_patches.items():
+              destination = revision_dir / name
+              if not destination.exists():
+                  destination.parent.mkdir(parents=True, exist_ok=True)
+                  destination.write_bytes(base64.b64decode(encoded))
+
+          dts_path = root / "dts/marble.dts"
+          if not dts_path.exists():
+              dts_path.parent.mkdir(parents=True, exist_ok=True)
+              dts_path.write_text('''/dts-v1/;
+          /include/ "sm7475.dtsi"
+
+          / {
+              model = "Xiaomi Redmi Note 12 Turbo (marble)";
+              compatible = "xiaomi,marble", "qcom,sm7475";
+              memory@80000000 {
+                  device_type = "memory";
+                  reg = <0 0x80000000 4 0>;
+              };
+              reserved-memory {
+                  #address-cells = <2>;
+                  #size-cells = <2>;
+                  ranges;
+                  payload@a8000000 { reg = <0 0xa8000000 0 0x0f000000>; no-map; };
+                  panic@b7000000 { reg = <0 0xb7000000 0 0x100000>; no-map; };
+                  framebuffer@b8000000 { reg = <0 0xb8000000 0 0x9e3400>; no-map; };
+              };
+          };
+
+          &cpu0 { status = "okay"; unixnu,cluster-type = "E"; };
+          &cpu1 { status = "okay"; unixnu,cluster-type = "E"; };
+          &cpu2 { status = "okay"; unixnu,cluster-type = "E"; };
+          &cpu3 { status = "okay"; unixnu,cluster-type = "E"; };
+          &cpu4 { status = "okay"; unixnu,cluster-type = "P"; };
+          &cpu5 { status = "okay"; unixnu,cluster-type = "P"; };
+          &cpu6 { status = "okay"; unixnu,cluster-type = "P"; };
+          &cpu7 { status = "okay"; unixnu,cluster-type = "P"; };
+          &gic {
+              unixnu,adt-name = "intc";
+              redistributor-stride = /bits/ 64 <0x40000>;
+          };
+          &ufs { status = "okay"; };
+          ''', encoding="utf-8")
+
+          defconfig = root / "configs/marble_macos_defconfig"
+          if not defconfig.exists():
+              defconfig.parent.mkdir(parents=True, exist_ok=True)
+              defconfig.write_text('''# Redmi Note 12 Turbo / marble, SM7475, macOS 27.3 (26C5035r).
+          # Stage 0 intentionally stops at the arm64e kernel and serial/GOP bring-up.
+          # Source storage, owner root and the Data seed are enabled only after a real marble
+          # device has supplied the required UFS, policy and PAC evidence.
+          CONFIG_XNU_BUILD_ARCHIVES=y
+          CONFIG_XNU_SOURCE_CORECRYPTO14=y
+          CONFIG_XNU_SOURCE_PTHREAD=y
+          CONFIG_XNU_ARM_DT_PLATFORM=y
+          CONFIG_XNU_ARMCPU=y
+          CONFIG_XNU_NATIVE_ARCH_TIMER=y
+          CONFIG_XNU_NATIVE_PAN=y
+          CONFIG_XNU_DT_PANIC_REGION=y
+          CONFIG_XNU_ARMVIRT_PLATFORM=n
+          CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+          # The macOS profile supplies CONFIG_XNU_CRYPTO_BOOTSTRAP and CS hash-cache policy.
+          # Stage 0 deliberately leaves the PAC/UFS/GPU family archives out of the link.
+          # They depend on device evidence and are added only by a later qualified profile.
+          CONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -DMARBLE_MACOS27=1 -DMARBLE_MACOS27_STAGE0=1"
+          ''', encoding="utf-8")
+
+          board_text = board_path.read_text(encoding="utf-8")
+          profile_name = "macos-27.3-26C5035r"
+          if f'[os_overrides."{profile_name}"]' not in board_text:
+              replacements = (
+                  (r'("os_profile"\s*=\s*")[^"]+("\s*)', r'\g<1>macos-27.3-26C5035r\g<2>'),
+                  (r'("page_size"\s*=\s*)16384', r'\g<1>4096'),
+                  (r'("source"\s*=\s*")device:[^"]+marble\.dts("\s*)', r'\g<1>device:dts/marble.dts\g<2>'),
+                  (r'("unixnu"\s*=\s*")[^"]+("\s*)', r'\g<1>../unixnu\g<2>'),
+              )
+              for pattern, replacement in replacements:
+                  board_text, count = re.subn(pattern, replacement, board_text, count=1)
+                  if count != 1:
+                      raise SystemExit(f"cannot apply macOS board setting in {board_path}")
+              defconfig_table = '["package"."defconfig"]\n"kernel" = "marble_defconfig"'
+              if defconfig_table not in board_text:
+                  raise SystemExit(f"cannot add the macOS defconfig mapping in {board_path}")
+              board_text = board_text.replace(
+                  defconfig_table,
+                  defconfig_table + '\n"macos-27.3-26C5035r" = "marble_macos_defconfig"',
+                  1,
+              )
+              board_text += '''
+
+          # macOS 27.3 stage-0 override based on the pinned UniXNU profile.
+          [os_overrides."macos-27.3-26C5035r"]
+          remove = ["payload.install", "payload.skip_setup_tool", "payload.runtime.appsync"]
+
+          [os_overrides."macos-27.3-26C5035r"."components"]
+          include = ["ArmDTPlatform", "ArmCpu", "DarwinBoot", "XnuPrelink", "RamBlock", "GopFramebuffer", "QcomGeniSpi", "ArmSmmu4K", "SoftwareAES", "AppleKeyStoreState"]
+
+          [os_overrides."macos-27.3-26C5035r"."kernel"]
+          defconfig = "marble_macos_defconfig"
+          config_fragments = ["arch:configs/common.config", "soc:configs/sm7475.config", "os:configs/macos.config"]
+          patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series"]
+          archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "component:SoftwareAES", "component:AppleKeyStoreState", "component:RamBlock", "component:GopFramebuffer", "component:QcomGeniSpi", "component:ArmSmmu4K", "build-libpthread-kernel.py"]
+
+          [os_overrides."macos-27.3-26C5035r"."payload"]
+          size_mib = 192
+          kernel_args = ["vc-text=1", "serial=3", "debug=0x14e", "keepsyms=1", "msgbuf=4194304", "early_console=1", "-no_slto_panic", "cpus=8", "memory-outside=1", "smp=1", "armcpu-self-ipi=1", "armcpu-diagnostics=1", "acm_fastsim=1", "aks=1", "offline-key-events=1", "marble-ufs=0", "marble-native-services=0", "no-lc=1"]
+
+          [os_overrides."macos-27.3-26C5035r"."payload"."adt"]
+          chip_id = "6050"
+          root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+
+          [os_overrides."macos-27.3-26C5035r"."payload"."runtime"]
+          enabled = false
+          target = "macos27"
+          build = "26C5035r"
+          data_seed_tool = "scripts/make-macos-data-seed.py"
+          data_gib = 210
+          skip_setup = false
+          boot_shims = true
+          gpu_addon = true
+          '''
+              board_path.write_text(board_text, encoding="utf-8")
+          print("stage-0 board, DTS, SoC and defconfig inputs are ready")
+          PY
+
       - name: Stage the pinned macOS profile from UniXNU
         run: |
           test -d "unixnu/profiles/arch/arm64e" || { echo "pinned UniXNU checkout is missing profiles/arch/arm64e"; exit 1; }
@@ -79,11 +250,6 @@ jobs:
           cp -R "unixnu/profiles/arch/arm64e" "device/profiles/arch/arm64e"
           rm -rf "device/profiles/os/macos-27.3-26C5035r"
           cp -R "unixnu/profiles/os/macos-27.3-26C5035r" "device/profiles/os/macos-27.3-26C5035r"
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.14"
 
       - name: Prepare CI source overrides
         run: |
@@ -303,7 +469,7 @@ jobs:
       - name: Restore submodule remotes for checkout cleanup
         if: always()
         run: |
-          for repository in unixnu device; do
+          for repository in unixnu device marble-hardware-base; do
             if ! git -C "$repository" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
               continue
             fi
