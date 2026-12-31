@@ -216,7 +216,7 @@ jobs:
           [os_overrides."macos-27.3-26C5035r"."kernel"]
           defconfig = "marble_macos_defconfig"
           config_fragments = ["arch:configs/common.config", "soc:configs/sm7475.config", "os:configs/macos.config"]
-          patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series"]
+          patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series", "device:patches/macos27-stage0/series"]
           archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "component:SoftwareAES", "component:AppleKeyStoreState", "component:RamBlock", "component:GopFramebuffer", "component:QcomGeniSpi", "component:ArmSmmu4K", "build-libpthread-kernel.py"]
 
           [os_overrides."macos-27.3-26C5035r"."payload"]
@@ -315,6 +315,8 @@ jobs:
               "profiles/os/macos-27.3-26C5035r/profile.toml",
               "profiles/os/macos-27.3-26C5035r/configs/macos.config",
               "profiles/os/macos-27.3-26C5035r/patches/xnu/series",
+              "patches/macos27-stage0/series",
+              "patches/macos27-stage0/optional-link-guards.patch",
           )
           missing = [name for name in required_files if not (root / name).is_file()]
           if missing:
