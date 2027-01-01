@@ -11,6 +11,7 @@ on:
           - kernel
           - kernel payload
           - kernel stage0 boot
+          - system disk
         default: kernel
       xcode:
         description: "Xcode version on the macos-26 runner"
@@ -18,6 +19,14 @@ on:
         default: "26.6"
       ipsw_url:
         description: "Optional override for the profile IPSW"
+        required: false
+        default: ""
+      system_disk_runner:
+        description: "Runner label for system disk mode; it needs at least 64 GiB free"
+        required: true
+        default: "macos-26"
+      system_disk_release:
+        description: "Optional marble macOS system-disk Release tag supplying the Data seed"
         required: false
         default: ""
       skip_setup:
@@ -52,8 +61,10 @@ env:
 
 jobs:
   kernel:
-    runs-on: macos-26
+    runs-on: ${{ inputs.steps == 'system disk' && inputs.system_disk_runner || 'macos-26' }}
     timeout-minutes: 360
+    permissions:
+      contents: write
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer
       UNIXNU_IPSW: ${{ inputs.ipsw_url }}
@@ -428,6 +439,7 @@ jobs:
           test -d "$DEVELOPER_DIR"
 
       - name: Install host tools
+        if: ${{ inputs.steps != 'system disk' }}
         run: |
           brew install llvm@22 lld@22 mtools dtc unifdef
           echo "$(brew --prefix llvm@22)/bin" >> "$GITHUB_PATH"
@@ -437,7 +449,7 @@ jobs:
       - name: Preflight marble stage-0 boot inputs
         if: ${{ inputs.steps == 'kernel stage0 boot' }}
         env:
-          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          UNIXNU_UNIQUE_CHIP_ID: "0x0000043bd773bb56"
           SKIP_SETUP: ${{ inputs.skip_setup }}
         run: |
           if [ -n "$UNIXNU_UNIQUE_CHIP_ID" ]; then echo "::add-mask::$UNIXNU_UNIQUE_CHIP_ID"; fi
@@ -453,6 +465,7 @@ jobs:
           brew install acpica nasm
 
       - name: Report toolchain and disk space
+        if: ${{ inputs.steps != 'system disk' }}
         id: toolchain
         shell: bash
         run: |
@@ -483,16 +496,21 @@ jobs:
 
       - name: Configure macOS 27.3
         working-directory: unixnu
+        env:
+          BUILD_STAGE: ${{ inputs.steps }}
         run: |
           args=(defconfig "$DEFCONFIG" -D "$DEVICE_DIR" --os macos-27)
           ./unixnu "${args[@]}"
-          # Kernel-only fetch keeps the runner's disk use bounded. The build step
-          # resolves the same references again if a component is still missing.
-          ./unixnu fetch xnu libplatform libdispatch AvailabilityVersions libpthread corecrypto-2023 IOStorageFamily --os macos-27
+          if [[ "$BUILD_STAGE" != "system disk" ]]; then
+            # Kernel-only fetch keeps the runner's disk use bounded. The build step
+            # resolves the same references again if a component is still missing.
+            ./unixnu fetch xnu libplatform libdispatch AvailabilityVersions libpthread corecrypto-2023 IOStorageFamily --os macos-27
+          fi
           ./unixnu ipsw info --os macos-27
           ./unixnu status --json --os macos-27 > "$GITHUB_WORKSPACE/macos27-status.json"
 
       - name: Restore exact native XNU build cache
+        if: ${{ inputs.steps != 'system disk' }}
         id: xnu-build-cache
         uses: actions/cache/restore@v6
         with:
@@ -502,6 +520,7 @@ jobs:
           key: marble-macos27-native-xnu-v1-${{ runner.os }}-${{ runner.arch }}-xcode-${{ inputs.xcode }}-${{ steps.toolchain.outputs.cache_fingerprint }}-${{ hashFiles('device/.github/workflows/macos27.yml', 'device/board.toml', 'device/configs/marble_macos_defconfig', 'device/dts/**', 'device/socs/sm7475/**', 'device/patches/macos27-stage0/**', 'device/profiles/arch/arm64e/**', 'device/profiles/os/macos-27.3-26C5035r/**', 'device/unixnu.lock', 'unixnu/unixnu.lock', 'device/upstream_revisions.json', 'device/source_origins.json') }}
 
       - name: Build kernel
+        if: ${{ inputs.steps != 'system disk' }}
         id: build-kernel
         shell: bash
         working-directory: unixnu
@@ -522,7 +541,7 @@ jobs:
           fi
 
       - name: Save exact native XNU build cache
-        if: ${{ steps.build-kernel.outcome == 'success' && steps.xnu-build-cache.outputs.cache-hit != 'true' }}
+        if: ${{ inputs.steps != 'system disk' && steps.build-kernel.outcome == 'success' && steps.xnu-build-cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
@@ -530,6 +549,48 @@ jobs:
             unixnu/${{ env.XNU_NATIVE_CACHE_FILE }}
             unixnu/${{ env.XNU_NATIVE_CACHE_FILE }}.sha256
           key: ${{ steps.xnu-build-cache.outputs.cache-primary-key }}
+
+      - name: Check system disk runner capacity
+        if: ${{ inputs.steps == 'system disk' }}
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          python3 - <<'PY'
+          import os
+          import shutil
+
+          free = shutil.disk_usage(os.environ["GITHUB_WORKSPACE"]).free
+          required = 64 * 1024 ** 3
+          if free < required:
+              raise SystemExit(f"system disk mode requires 64 GiB free before installing tools; runner has {free / 1024**3:.1f} GiB")
+          print(f"system disk runner capacity passed with {free / 1024**3:.1f} GiB free")
+          PY
+
+      - name: Install macOS system disk host tools
+        if: ${{ inputs.steps == 'system disk' }}
+        run: brew install blacktop/tap/ipsw openssl@3
+
+      - name: Package macOS system windows, owner policies, and Data seed
+        if: ${{ inputs.steps == 'system disk' }}
+        run: |
+          python3 device/scripts/package_macos27_system_disk.py \
+            --core unixnu \
+            --device device \
+            --out unixnu/out \
+            --min-free-gib 64
+
+      - name: Publish macOS system disk Release
+        if: ${{ success() && inputs.steps == 'system disk' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets="unixnu/out/marble/macos-27.3-26C5035r/marble_macos/userdata/release-assets"
+          tag="marble-macos27-26C5035r-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          test -d "$assets" || { echo "system disk release assets are missing"; exit 1; }
+          gh release create "$tag" "$assets"/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "marble macOS 27.3 system disk ${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}" \
+            --notes "macOS 27.3 (26C5035r) system windows, VerifiedRoot policies, and first-install Data seed for Redmi Note 12 Turbo (marble). The root image is split into numbered parts. Reassemble it with assemble_macos27_system_disk.py and verify its SHA-256 before use. This Release contains host-built files only and does not indicate a device installation or boot test."
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,assets
 
       - name: Build macOS stage-0 package and firmware
         if: ${{ inputs.steps == 'kernel stage0 boot' }}
@@ -546,17 +607,34 @@ jobs:
         if: ${{ inputs.steps == 'kernel payload' }}
         working-directory: unixnu
         env:
+          GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
-          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          UNIXNU_UNIQUE_CHIP_ID: "0x0000043bd773bb56"
           DATA_SEED_URL: ${{ secrets.MACOS27_DATA_SEED_URL }}
           DATA_SEED_SHA256: ${{ secrets.MACOS27_DATA_SEED_SHA256 }}
+          SYSTEM_DISK_RELEASE: ${{ inputs.system_disk_release }}
           SKIP_SETUP: ${{ inputs.skip_setup }}
         run: |
           if [ -n "$UNIXNU_UNIQUE_CHIP_ID" ]; then echo "::add-mask::$UNIXNU_UNIQUE_CHIP_ID"; fi
           if [ -n "$DATA_SEED_URL" ]; then echo "::add-mask::$DATA_SEED_URL"; fi
           if [ -n "$DATA_SEED_SHA256" ]; then echo "::add-mask::$DATA_SEED_SHA256"; fi
           test -n "$UNIXNU_UNIQUE_CHIP_ID" || { echo "UNIXNU_UNIQUE_CHIP_ID is required for payload"; exit 1; }
-          if [ -n "$DATA_SEED_URL" ]; then
+          if [ -n "$SYSTEM_DISK_RELEASE" ]; then
+            if ! gh release download "$SYSTEM_DISK_RELEASE" --repo "$GITHUB_REPOSITORY" \
+                --pattern system-disk-metadata.tar --dir "$RUNNER_TEMP" >/dev/null; then
+              echo "system disk Release Data seed could not be downloaded"
+              exit 1
+            fi
+            python3 "$DEVICE_DIR/scripts/extract_macos27_data_seed.py" \
+              --archive "$RUNNER_TEMP/system-disk-metadata.tar" \
+              --output "$RUNNER_TEMP/data.dbr" \
+              --profile "$DEVICE_DIR/profiles/os/macos-27.3-26C5035r/profile.toml" \
+              --board "$DEVICE_DIR/board.toml"
+            payload_args=(build payload --os macos-27 --data-ramdisk "$RUNNER_TEMP/data.dbr")
+            if [ "$SKIP_SETUP" = "true" ]; then payload_args+=(--skip-setup); fi
+            unset DATA_SEED_URL DATA_SEED_SHA256
+            ./unixnu "${payload_args[@]}"
+          elif [ -n "$DATA_SEED_URL" ]; then
             [[ "$DATA_SEED_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "MACOS27_DATA_SEED_SHA256 must be set to 64 lowercase hex digits with MACOS27_DATA_SEED_URL"; exit 1; }
             if ! curl --fail --location --retry 3 --silent "$DATA_SEED_URL" -o "$RUNNER_TEMP/data.dbr" 2>"$RUNNER_TEMP/data-seed-download.log"; then
               echo "Data seed download failed; private details were kept in runner temp"
@@ -591,7 +669,7 @@ jobs:
         working-directory: unixnu
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          UNIXNU_UNIQUE_CHIP_ID: "0x0000043bd773bb56"
         run: |
           if [ -n "$UNIXNU_UNIQUE_CHIP_ID" ]; then echo "::add-mask::$UNIXNU_UNIQUE_CHIP_ID"; fi
           test -n "$UNIXNU_UNIQUE_CHIP_ID" || { echo "UNIXNU_UNIQUE_CHIP_ID is required for stage-0 payload"; exit 1; }
