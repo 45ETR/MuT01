@@ -10,6 +10,7 @@ on:
         options:
           - kernel
           - kernel payload
+          - kernel stage0 boot
         default: kernel
       xcode:
         description: "Xcode version on the macos-26 runner"
@@ -26,6 +27,11 @@ on:
         default: false
       upload_payload:
         description: "Upload payload.img, which contains the device chip ID and may contain the private Data seed"
+        required: true
+        type: boolean
+        default: false
+      upload_boot_image:
+        description: "Upload the temporary boot image, which contains the device chip ID"
         required: true
         type: boolean
         default: false
@@ -51,6 +57,7 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ inputs.xcode }}.app/Contents/Developer
       UNIXNU_IPSW: ${{ inputs.ipsw_url }}
+      XNU_NATIVE_CACHE_FILE: out/marble/macos-27.3-26C5035r/marble_macos/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf
     steps:
       - name: Check out UniXNU
         uses: actions/checkout@v7
@@ -79,6 +86,16 @@ jobs:
           submodules: false
           persist-credentials: false
 
+      - name: Check out pinned marble UEFI firmware
+        if: ${{ inputs.steps == 'kernel stage0 boot' }}
+        uses: actions/checkout@v7
+        with:
+          repository: Project-Silicium/Mu-Silicium
+          ref: fb4efb37b4ac289ce83ad94c7acb73defb87955c
+          path: uefi-marble
+          submodules: recursive
+          persist-credentials: false
+
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
@@ -91,12 +108,20 @@ jobs:
           from pathlib import Path
           import re
           import shutil
+          import tomllib
 
           root = Path("device")
           hardware = Path("marble-hardware-base")
+          root.mkdir(parents=True, exist_ok=True)
           board_path = root / "board.toml"
           if not board_path.exists():
               shutil.copy2(hardware / "board.toml", board_path)
+
+          for name in ("scripts/make-marble-adt.py", "firmware/inputs/marble_live.dtb"):
+              dest = root / name
+              if not dest.is_file() and (hardware / name).is_file():
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy2(hardware / name, dest)
 
           source_soc = hardware / "socs/sm7475"
           target_soc = root / "socs/sm7475"
@@ -189,6 +214,7 @@ jobs:
           CONFIG_XNU_DT_PANIC_REGION=y
           CONFIG_XNU_ARMVIRT_PLATFORM=n
           CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+          CONFIG_XNU_OWNER_DATA_MOUNT=n
           # Extract only the corecrypto archive member carrying the fileset FIPS HMAC field.
           CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-u,_fipspost_precalc_hmac"
           # The macOS profile supplies CONFIG_XNU_CRYPTO_BOOTSTRAP and CS hash-cache policy.
@@ -200,7 +226,8 @@ jobs:
           # Normalize the link anchor even when the triggering device commit already has a defconfig.
           defconfig_lines = [
               line for line in defconfig.read_text(encoding="utf-8").splitlines()
-              if not line.startswith("CONFIG_XNU_EXTRA_LD_ARCHIVES=")
+              if not line.startswith(("CONFIG_XNU_EXTRA_LD_ARCHIVES=", "CONFIG_XNU_OWNER_DATA_MOUNT="))
+              and line != "# CONFIG_XNU_OWNER_DATA_MOUNT is not set"
           ]
           anchor = 'CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-u,_fipspost_precalc_hmac"'
           try:
@@ -208,6 +235,7 @@ jobs:
           except ValueError:
               raise SystemExit("stage-0 defconfig is missing CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y")
           defconfig_lines.insert(chain_fixups + 1, anchor)
+          defconfig_lines.insert(chain_fixups + 1, "CONFIG_XNU_OWNER_DATA_MOUNT=n")
           defconfig.write_text("\n".join(defconfig_lines) + "\n", encoding="utf-8")
 
           board_text = board_path.read_text(encoding="utf-8")
@@ -247,7 +275,8 @@ jobs:
           archives = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "component:SoftwareAES", "component:AppleKeyStoreState", "component:RamBlock", "component:GopFramebuffer", "component:QcomGeniSpi", "component:ArmSmmu4K", "build-libpthread-kernel.py"]
 
           [os_overrides."macos-27.3-26C5035r"."payload"]
-          size_mib = 192
+          size_mib = 160
+          panic_screen = false
           kernel_args = ["vc-text=1", "serial=3", "debug=0x14e", "keepsyms=1", "msgbuf=4194304", "early_console=1", "-no_slto_panic", "cpus=8", "memory-outside=1", "smp=1", "armcpu-self-ipi=1", "armcpu-diagnostics=1", "acm_fastsim=1", "aks=1", "offline-key-events=1", "marble-ufs=0", "marble-native-services=0", "no-lc=1"]
 
           [os_overrides."macos-27.3-26C5035r"."payload"."adt"]
@@ -264,7 +293,19 @@ jobs:
           boot_shims = true
           gpu_addon = true
           '''
-              board_path.write_text(board_text, encoding="utf-8")
+          boot_size, count = re.subn(r'("boot_partition_bytes"\s*=\s*)\d+', r'\g<1>201326592', board_text, count=1)
+          if count != 1:
+              raise SystemExit("cannot set the measured marble boot partition size")
+          board_text = boot_size
+          parsed_board = tomllib.loads(board_text)
+          bootimg = parsed_board.get("bootimg", {})
+          if not bootimg:
+              board_text += '\n[bootimg]\n"max_image_bytes" = 201326592\n'
+          elif bootimg.get("max_image_bytes") != 201326592:
+              raise SystemExit("bootimg.max_image_bytes must match the measured 192 MiB marble boot partition")
+          if tomllib.loads(board_text).get("package", {}).get("boot_partition_bytes") != 201326592:
+              raise SystemExit("package.boot_partition_bytes does not match the measured marble boot partition")
+          board_path.write_text(board_text, encoding="utf-8")
           print("stage-0 board, DTS, SoC and defconfig inputs are ready")
           PY
 
@@ -373,6 +414,7 @@ jobs:
           for option in (
               "CONFIG_XNU_BUILD_ARCHIVES=y",
               "CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y",
+              "CONFIG_XNU_OWNER_DATA_MOUNT=n",
               "CONFIG_XNU_DT_PANIC_REGION=y",
               'CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-u,_fipspost_precalc_hmac"',
           ):
@@ -392,7 +434,27 @@ jobs:
           echo "$(brew --prefix lld@22)/bin" >> "$GITHUB_PATH"
           echo "$(brew --prefix unifdef)/bin" >> "$GITHUB_PATH"
 
+      - name: Preflight marble stage-0 boot inputs
+        if: ${{ inputs.steps == 'kernel stage0 boot' }}
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          SKIP_SETUP: ${{ inputs.skip_setup }}
+        run: |
+          if [ -n "$UNIXNU_UNIQUE_CHIP_ID" ]; then echo "::add-mask::$UNIXNU_UNIQUE_CHIP_ID"; fi
+          [[ "$UNIXNU_UNIQUE_CHIP_ID" =~ ^(0[xX])?[0-9a-fA-F]{1,16}$ && "$UNIXNU_UNIQUE_CHIP_ID" =~ [1-9a-fA-F] ]] || { echo "UNIXNU_UNIQUE_CHIP_ID must be a nonzero hexadecimal value fitting 64 bits"; exit 1; }
+          test "$SKIP_SETUP" != true || { echo "stage-0 boot does not use skip_setup without a Data seed"; exit 1; }
+          test -s "$DEVICE_DIR/scripts/make-marble-adt.py"
+          test -s "$DEVICE_DIR/firmware/inputs/marble_live.dtb"
+          test -f "$GITHUB_WORKSPACE/uefi-marble/Mu_Basecore/MdePkg/Library/BaseFdtLib/libfdt/libfdt/fdt.c"
+          test -d "$GITHUB_WORKSPACE/uefi-marble/Mu_Basecore/MdePkg/Library/MipiSysTLib/mipisyst/library/include"
+          test -d "$GITHUB_WORKSPACE/uefi-marble/Mu_Basecore/BaseTools/Source/C/BrotliCompress/brotli"
+          python3 "$DEVICE_DIR/scripts/test_prepare_macos27_uefi.py"
+          python3 "$DEVICE_DIR/scripts/prepare-macos27-uefi.py" "$GITHUB_WORKSPACE/uefi-marble"
+          brew install acpica nasm
+
       - name: Report toolchain and disk space
+        id: toolchain
+        shell: bash
         run: |
           sw_vers
           uname -m
@@ -403,6 +465,21 @@ jobs:
           clang --version
           ld.lld --version
           df -h "$GITHUB_WORKSPACE"
+          cache_fingerprint="$({
+            sw_vers -productVersion
+            uname -m
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-version
+            xcrun --sdk iphoneos --show-sdk-version
+            python3 --version
+            brew list --versions llvm@22 lld@22 unifdef
+            clang --version
+            ld.lld --version
+            git -C unixnu rev-parse HEAD
+            printf 'ipsw_override_sha256='
+            printf '%s' "$UNIXNU_IPSW" | shasum -a 256
+          } | shasum -a 256 | awk '{print $1}')"
+          echo "cache_fingerprint=$cache_fingerprint" >> "$GITHUB_OUTPUT"
 
       - name: Configure macOS 27.3
         working-directory: unixnu
@@ -415,11 +492,55 @@ jobs:
           ./unixnu ipsw info --os macos-27
           ./unixnu status --json --os macos-27 > "$GITHUB_WORKSPACE/macos27-status.json"
 
+      - name: Restore exact native XNU build cache
+        id: xnu-build-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            unixnu/${{ env.XNU_NATIVE_CACHE_FILE }}
+            unixnu/${{ env.XNU_NATIVE_CACHE_FILE }}.sha256
+          key: marble-macos27-native-xnu-v1-${{ runner.os }}-${{ runner.arch }}-xcode-${{ inputs.xcode }}-${{ steps.toolchain.outputs.cache_fingerprint }}-${{ hashFiles('device/.github/workflows/macos27.yml', 'device/board.toml', 'device/configs/marble_macos_defconfig', 'device/dts/**', 'device/socs/sm7475/**', 'device/patches/macos27-stage0/**', 'device/profiles/arch/arm64e/**', 'device/profiles/os/macos-27.3-26C5035r/**', 'device/unixnu.lock', 'unixnu/unixnu.lock', 'device/upstream_revisions.json', 'device/source_origins.json') }}
+
       - name: Build kernel
+        id: build-kernel
+        shell: bash
         working-directory: unixnu
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: ./unixnu build kernel --os macos-27
+          CACHE_HIT: ${{ steps.xnu-build-cache.outputs.cache-hit }}
+        run: |
+          if [[ "$CACHE_HIT" == true && -s "$XNU_NATIVE_CACHE_FILE" && -s "$XNU_NATIVE_CACHE_FILE.sha256" && \
+                "$(shasum -a 256 "$XNU_NATIVE_CACHE_FILE" | awk '{print $1}')" == "$(cat "$XNU_NATIVE_CACHE_FILE.sha256")" ]]; then
+            echo "::notice title=XNU compile cache::Verified hit. Skipping native compilation and running prelink."
+            ./unixnu build prelink --os macos-27
+          else
+            echo "::notice title=XNU compile cache::No verified hit. Building XNU from source."
+            rm -f -- "$XNU_NATIVE_CACHE_FILE" "$XNU_NATIVE_CACHE_FILE.sha256"
+            ./unixnu build kernel --os macos-27
+            test -s "$XNU_NATIVE_CACHE_FILE"
+            shasum -a 256 "$XNU_NATIVE_CACHE_FILE" | awk '{print $1}' > "$XNU_NATIVE_CACHE_FILE.sha256"
+          fi
+
+      - name: Save exact native XNU build cache
+        if: ${{ steps.build-kernel.outcome == 'success' && steps.xnu-build-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            unixnu/${{ env.XNU_NATIVE_CACHE_FILE }}
+            unixnu/${{ env.XNU_NATIVE_CACHE_FILE }}.sha256
+          key: ${{ steps.xnu-build-cache.outputs.cache-primary-key }}
+
+      - name: Build macOS stage-0 package and firmware
+        if: ${{ inputs.steps == 'kernel stage0 boot' }}
+        working-directory: unixnu
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UNIXNU_UEFI: ${{ github.workspace }}/uefi-marble
+          UNIXNU_EDK2: ${{ github.workspace }}/uefi-marble/Mu_Basecore
+        run: |
+          ./unixnu build package --os macos-27 --target RELEASE
+          ./unixnu build firmware --os macos-27 --target RELEASE
 
       - name: Build payload
         if: ${{ inputs.steps == 'kernel payload' }}
@@ -465,6 +586,49 @@ jobs:
             ./unixnu build payload --os macos-27
           fi
 
+      - name: Build seed-free macOS stage-0 payload
+        if: ${{ inputs.steps == 'kernel stage0 boot' }}
+        working-directory: unixnu
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          if [ -n "$UNIXNU_UNIQUE_CHIP_ID" ]; then echo "::add-mask::$UNIXNU_UNIQUE_CHIP_ID"; fi
+          test -n "$UNIXNU_UNIQUE_CHIP_ID" || { echo "UNIXNU_UNIQUE_CHIP_ID is required for stage-0 payload"; exit 1; }
+          ./unixnu build payload --os macos-27 --uefi "$GITHUB_WORKSPACE/uefi-marble"
+
+      - name: Package temporary macOS stage-0 boot image
+        if: ${{ inputs.steps == 'kernel stage0 boot' }}
+        working-directory: unixnu
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          work="out/marble/macos-27.3-26C5035r/marble_macos"
+          dtb="$DEVICE_DIR/firmware/inputs/marble_live.dtb"
+          test -s "$dtb" || { echo "marble firmware DTB is missing"; exit 1; }
+          ./unixnu bootimg --os macos-27 --target RELEASE --uefi "$GITHUB_WORKSPACE/uefi-marble" \
+            --dtb "$dtb" --ramdisk "$work/payload/payload.img"
+          boot_dir="$work/boot"
+          test -s "$boot_dir/boot.img" || { echo "macOS stage-0 boot image was not generated"; exit 1; }
+          test -s "$boot_dir/boot.json" || { echo "macOS stage-0 boot manifest was not generated"; exit 1; }
+          python3 - "$work" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          work = Path(sys.argv[1])
+          manifest = json.loads((work / "boot/boot.json").read_text(encoding="utf-8"))
+          payload = json.loads((work / "payload/payload.json").read_text(encoding="utf-8"))
+          kernel = json.loads((work / "kernel/kernel.json").read_text(encoding="utf-8"))
+          image = work / "boot/boot.img"
+          if manifest.get("header_version") != 4 or manifest.get("ramdisk_bytes") != payload["payload_bytes"]:
+              raise SystemExit("boot image header or ramdisk does not match the marble stage-0 payload")
+          if not payload["payload_bytes"] or payload["data_ramdisk_sha256"] is not None:
+              raise SystemExit("stage-0 payload must contain a kernel and have no Data seed")
+          if payload["payload_kernel_sha256"] != kernel["candidate_sha256"]:
+              raise SystemExit("payload kernel differs from the stage-0 XNU candidate")
+          print(f"stage-0 boot image contains {manifest['ramdisk_bytes']} payload bytes")
+          PY
+
       - name: Upload stage-0 kernel
         if: always()
         uses: actions/upload-artifact@v7
@@ -487,6 +651,18 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Upload temporary boot image with explicit opt-in
+        if: ${{ success() && inputs.steps == 'kernel stage0 boot' && inputs.upload_boot_image }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: marble-macos27-stage0-boot-${{ github.run_attempt }}
+          path: |
+            unixnu/out/marble/macos-27.3-26C5035r/marble_macos/boot/boot.img
+            unixnu/out/marble/macos-27.3-26C5035r/marble_macos/boot/boot.json
+            unixnu/out/marble/macos-27.3-26C5035r/marble_macos/payload/payload.json
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload text logs and status
         if: always()
         uses: actions/upload-artifact@v7
@@ -501,7 +677,7 @@ jobs:
       - name: Restore submodule remotes for checkout cleanup
         if: always()
         run: |
-          for repository in unixnu device marble-hardware-base; do
+          for repository in unixnu device marble-hardware-base uefi-marble; do
             if ! git -C "$repository" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
               continue
             fi
