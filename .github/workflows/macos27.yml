@@ -189,11 +189,26 @@ jobs:
           CONFIG_XNU_DT_PANIC_REGION=y
           CONFIG_XNU_ARMVIRT_PLATFORM=n
           CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
+          # Extract only the corecrypto archive member carrying the fileset FIPS HMAC field.
+          CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-u,_fipspost_precalc_hmac"
           # The macOS profile supplies CONFIG_XNU_CRYPTO_BOOTSTRAP and CS hash-cache policy.
           # Stage 0 deliberately leaves the PAC/UFS/GPU family archives out of the link.
           # They depend on device evidence and are added only by a later qualified profile.
           CONFIG_XNU_EXTRA_CFLAGS="-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding -DMARBLE_MACOS27=1 -DMARBLE_MACOS27_STAGE0=1"
           ''', encoding="utf-8")
+
+          # Normalize the link anchor even when the triggering device commit already has a defconfig.
+          defconfig_lines = [
+              line for line in defconfig.read_text(encoding="utf-8").splitlines()
+              if not line.startswith("CONFIG_XNU_EXTRA_LD_ARCHIVES=")
+          ]
+          anchor = 'CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-u,_fipspost_precalc_hmac"'
+          try:
+              chain_fixups = defconfig_lines.index("CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y")
+          except ValueError:
+              raise SystemExit("stage-0 defconfig is missing CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y")
+          defconfig_lines.insert(chain_fixups + 1, anchor)
+          defconfig.write_text("\n".join(defconfig_lines) + "\n", encoding="utf-8")
 
           board_text = board_path.read_text(encoding="utf-8")
           profile_name = "macos-27.3-26C5035r"
@@ -359,11 +374,13 @@ jobs:
               "CONFIG_XNU_BUILD_ARCHIVES=y",
               "CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y",
               "CONFIG_XNU_DT_PANIC_REGION=y",
+              'CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-u,_fipspost_precalc_hmac"',
           ):
               if option not in config:
                   raise SystemExit(f"stage-0 defconfig is missing {option}")
-          if "CONFIG_XNU_EXTRA_LD_ARCHIVES" in config or "CONFIG_XNU_ARM64_16K_PAGES" in config:
-              raise SystemExit("stage-0 defconfig contains an unqualified archive or 16 KiB page setting")
+          extra_archive_lines = [line for line in config.splitlines() if line.startswith("CONFIG_XNU_EXTRA_LD_ARCHIVES=")]
+          if extra_archive_lines != ['CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-u,_fipspost_precalc_hmac"'] or "CONFIG_XNU_ARM64_16K_PAGES" in config:
+              raise SystemExit("stage-0 defconfig has an unqualified link input or 16 KiB page setting")
           print("marble macOS 27.3 stage-0 inputs validated")
           PY
           test -d "$DEVELOPER_DIR"
