@@ -137,6 +137,34 @@ jobs:
               if not destination.exists():
                   destination.parent.mkdir(parents=True, exist_ok=True)
                   shutil.copy2(source, destination)
+          dtsi_path = target_soc / "dts/sm7475.dtsi"
+          if dtsi_path.is_file():
+              dtsi_text = dtsi_path.read_text(encoding="utf-8")
+              cpus_at = dtsi_text.find("cpus {")
+              if cpus_at >= 0:
+                  depth = 0
+                  cpus_end = None
+                  for index in range(cpus_at, len(dtsi_text)):
+                      if dtsi_text[index] == "{":
+                          depth += 1
+                      elif dtsi_text[index] == "}":
+                          depth -= 1
+                          if depth == 0:
+                              cpus_end = index
+                              break
+                  if cpus_end is None:
+                      raise SystemExit("cannot parse the cpus block in socs/sm7475/dts/sm7475.dtsi")
+                  cpus_block = dtsi_text[cpus_at:cpus_end]
+                  if not re.search(r"(?m)^\s*timebase-frequency\s*=", cpus_block):
+                      size_cells = re.search(r"(?m)^(\s*)#size-cells\s*=\s*<0>\s*;\s*$", cpus_block)
+                      if not size_cells:
+                          raise SystemExit("cannot find #size-cells in the marble cpus block")
+                      line = size_cells.group(0)
+                      indent = size_cells.group(1)
+                      cpus_block = cpus_block.replace(
+                          line, line + "\n" + indent + "timebase-frequency = <19200000>;", 1)
+                      dtsi_text = dtsi_text[:cpus_at] + cpus_block + dtsi_text[cpus_end:]
+                      dtsi_path.write_text(dtsi_text, encoding="utf-8")
 
           revision_patches = {
               "series": "IyBTb0MgcGF0Y2ggcGF0aHMgZm9yIHhudS0xMjM3Nywgb25lIHBlciBsaW5lIGluIGFwcGxpY2F0aW9uIG9yZGVyLg0Kc2hlbmctcGxhdGZvcm0tcG93ZXIucGF0Y2gNCm5hdGl2ZS1zbXAtc2Vjb25kYXJ5LnBhdGNoDQo=",
@@ -176,7 +204,7 @@ jobs:
                   destination.write_bytes(base64.b64decode(encoded))
 
           dts_path = root / "dts/marble.dts"
-          if not dts_path.exists():
+          if not dts_path.exists() or 'unixnu,adt-name = "intc"' not in dts_path.read_text(encoding="utf-8"):
               dts_path.parent.mkdir(parents=True, exist_ok=True)
               dts_path.write_text('''/dts-v1/;
           /include/ "sm7475.dtsi"
@@ -726,6 +754,34 @@ jobs:
               if not destination.exists():
                   destination.parent.mkdir(parents=True, exist_ok=True)
                   shutil.copy2(source, destination)
+          dtsi_path = target_soc / "dts/sm7475.dtsi"
+          if dtsi_path.is_file():
+              dtsi_text = dtsi_path.read_text(encoding="utf-8")
+              cpus_at = dtsi_text.find("cpus {")
+              if cpus_at >= 0:
+                  depth = 0
+                  cpus_end = None
+                  for index in range(cpus_at, len(dtsi_text)):
+                      if dtsi_text[index] == "{":
+                          depth += 1
+                      elif dtsi_text[index] == "}":
+                          depth -= 1
+                          if depth == 0:
+                              cpus_end = index
+                              break
+                  if cpus_end is None:
+                      raise SystemExit("cannot parse the cpus block in socs/sm7475/dts/sm7475.dtsi")
+                  cpus_block = dtsi_text[cpus_at:cpus_end]
+                  if not re.search(r"(?m)^\s*timebase-frequency\s*=", cpus_block):
+                      size_cells = re.search(r"(?m)^(\s*)#size-cells\s*=\s*<0>\s*;\s*$", cpus_block)
+                      if not size_cells:
+                          raise SystemExit("cannot find #size-cells in the marble cpus block")
+                      line = size_cells.group(0)
+                      indent = size_cells.group(1)
+                      cpus_block = cpus_block.replace(
+                          line, line + "\n" + indent + "timebase-frequency = <19200000>;", 1)
+                      dtsi_text = dtsi_text[:cpus_at] + cpus_block + dtsi_text[cpus_end:]
+                      dtsi_path.write_text(dtsi_text, encoding="utf-8")
 
           revision_patches = {
               "series": "IyBTb0MgcGF0Y2ggcGF0aHMgZm9yIHhudS0xMjM3Nywgb25lIHBlciBsaW5lIGluIGFwcGxpY2F0aW9uIG9yZGVyLg0Kc2hlbmctcGxhdGZvcm0tcG93ZXIucGF0Y2gNCm5hdGl2ZS1zbXAtc2Vjb25kYXJ5LnBhdGNoDQo=",
@@ -765,7 +821,7 @@ jobs:
                   destination.write_bytes(base64.b64decode(encoded))
 
           dts_path = root / "dts/marble.dts"
-          if not dts_path.exists():
+          if not dts_path.exists() or 'unixnu,adt-name = "intc"' not in dts_path.read_text(encoding="utf-8"):
               dts_path.parent.mkdir(parents=True, exist_ok=True)
               dts_path.write_text('''/dts-v1/;
           /include/ "sm7475.dtsi"
@@ -1380,6 +1436,34 @@ jobs:
               if not destination.exists():
                   destination.parent.mkdir(parents=True, exist_ok=True)
                   shutil.copy2(source, destination)
+          dtsi_path = target_soc / "dts/sm7475.dtsi"
+          if dtsi_path.is_file():
+              dtsi_text = dtsi_path.read_text(encoding="utf-8")
+              cpus_at = dtsi_text.find("cpus {")
+              if cpus_at >= 0:
+                  depth = 0
+                  cpus_end = None
+                  for index in range(cpus_at, len(dtsi_text)):
+                      if dtsi_text[index] == "{":
+                          depth += 1
+                      elif dtsi_text[index] == "}":
+                          depth -= 1
+                          if depth == 0:
+                              cpus_end = index
+                              break
+                  if cpus_end is None:
+                      raise SystemExit("cannot parse the cpus block in socs/sm7475/dts/sm7475.dtsi")
+                  cpus_block = dtsi_text[cpus_at:cpus_end]
+                  if not re.search(r"(?m)^\s*timebase-frequency\s*=", cpus_block):
+                      size_cells = re.search(r"(?m)^(\s*)#size-cells\s*=\s*<0>\s*;\s*$", cpus_block)
+                      if not size_cells:
+                          raise SystemExit("cannot find #size-cells in the marble cpus block")
+                      line = size_cells.group(0)
+                      indent = size_cells.group(1)
+                      cpus_block = cpus_block.replace(
+                          line, line + "\n" + indent + "timebase-frequency = <19200000>;", 1)
+                      dtsi_text = dtsi_text[:cpus_at] + cpus_block + dtsi_text[cpus_end:]
+                      dtsi_path.write_text(dtsi_text, encoding="utf-8")
 
           revision_patches = {
               "series": "IyBTb0MgcGF0Y2ggcGF0aHMgZm9yIHhudS0xMjM3Nywgb25lIHBlciBsaW5lIGluIGFwcGxpY2F0aW9uIG9yZGVyLg0Kc2hlbmctcGxhdGZvcm0tcG93ZXIucGF0Y2gNCm5hdGl2ZS1zbXAtc2Vjb25kYXJ5LnBhdGNoDQo=",
@@ -1419,7 +1503,7 @@ jobs:
                   destination.write_bytes(base64.b64decode(encoded))
 
           dts_path = root / "dts/marble.dts"
-          if not dts_path.exists():
+          if not dts_path.exists() or 'unixnu,adt-name = "intc"' not in dts_path.read_text(encoding="utf-8"):
               dts_path.parent.mkdir(parents=True, exist_ok=True)
               dts_path.write_text('''/dts-v1/;
           /include/ "sm7475.dtsi"
