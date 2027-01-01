@@ -317,6 +317,9 @@ jobs:
           skip_setup = false
           boot_shims = true
           gpu_addon = true
+
+          [os_overrides."macos-27.3-26C5035r"."firmware"."defines"]
+          ENABLE_SECUREBOOT = "0"
           '''
           boot_size, count = re.subn(r'("boot_partition_bytes"\s*=\s*)\d+', r'\g<1>201326592', board_text, count=1)
           if count != 1:
@@ -538,6 +541,49 @@ jobs:
           ./unixnu ipsw info --os macos-27
           ./unixnu status --json --os macos-27 > "$GITHUB_WORKSPACE/macos27-status.json"
 
+      - name: Compute native XNU cache inputs
+        if: ${{ inputs.steps != 'system disk' }}
+        id: xnu-cache-inputs
+        shell: bash
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import hashlib
+          import json
+          from pathlib import Path
+          import tomllib
+
+          root = Path("device")
+          board = tomllib.loads((root / "board.toml").read_text(encoding="utf-8"))
+          override = board.get("os_overrides", {}).get("macos-27.3-26C5035r", {})
+          digest = hashlib.sha256()
+
+          def add(label, data):
+              digest.update(label.encode("utf-8") + b"\0" + data + b"\0")
+
+          add("kernel", json.dumps(override.get("kernel", {}), sort_keys=True, separators=(",", ":")).encode("utf-8"))
+          add("components", json.dumps(override.get("components", {}), sort_keys=True, separators=(",", ":")).encode("utf-8"))
+          for name in (
+              "configs/marble_macos_defconfig",
+              "socs/sm7475/configs/sm7475.config",
+              "profiles/arch/arm64e/configs/common.config",
+              "profiles/os/macos-27.3-26C5035r/configs/macos.config",
+              "unixnu.lock",
+              "upstream_revisions.json",
+          ):
+              path = root / name
+              if path.is_file():
+                  add(name, path.read_bytes())
+          for directory in (
+              "socs/sm7475/patches/xnu-12377",
+              "profiles/arch/arm64e/patches/xnu",
+              "profiles/os/macos-27.3-26C5035r/patches/xnu",
+              "patches/macos27-stage0",
+          ):
+              for path in sorted((root / directory).rglob("*")):
+                  if path.is_file():
+                      add(path.relative_to(root).as_posix(), path.read_bytes())
+          print("kernel_digest=" + digest.hexdigest())
+          PY
       - name: Restore exact native XNU build cache
         if: ${{ inputs.steps != 'system disk' }}
         id: xnu-build-cache
@@ -546,7 +592,7 @@ jobs:
           path: |
             unixnu/${{ env.XNU_NATIVE_CACHE_FILE }}
             unixnu/${{ env.XNU_NATIVE_CACHE_FILE }}.sha256
-          key: marble-macos27-native-xnu-v1-${{ runner.os }}-${{ runner.arch }}-xcode-${{ inputs.xcode }}-${{ steps.toolchain.outputs.cache_fingerprint }}-${{ hashFiles('device/.github/workflows/macos27.yml', 'device/board.toml', 'device/configs/marble_macos_defconfig', 'device/dts/**', 'device/socs/sm7475/**', 'device/patches/macos27-stage0/**', 'device/profiles/arch/arm64e/**', 'device/profiles/os/macos-27.3-26C5035r/**', 'device/unixnu.lock', 'unixnu/unixnu.lock', 'device/upstream_revisions.json', 'device/source_origins.json') }}
+          key: marble-macos27-native-xnu-v2-${{ runner.os }}-${{ runner.arch }}-xcode-${{ inputs.xcode }}-${{ steps.toolchain.outputs.cache_fingerprint }}-${{ steps.xnu-cache-inputs.outputs.kernel_digest }}
 
       - name: Build kernel
         if: ${{ inputs.steps != 'system disk' }}
