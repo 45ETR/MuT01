@@ -135,6 +135,9 @@ jobs:
           python3 - <<'PY'
           import base64
           import gzip
+          def unpack_payload(encoded):
+              raw = base64.b64decode(encoded)
+              return gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw
           from pathlib import Path
           import re
           import shutil
@@ -203,7 +206,7 @@ jobs:
               destination = revision_dir / name
               if not destination.exists():
                   destination.parent.mkdir(parents=True, exist_ok=True)
-                  destination.write_bytes(gzip.decompress(base64.b64decode(encoded)))
+                  destination.write_bytes(unpack_payload(encoded))
 
           stage0_patches = {
               "series": "H4sIAAAAAAAC/zXMQQrDMAxE0X1OIehaoXfpCYwtx8KOLCSlkNu3Jel63p8HvCJthE+cMk7YjmTFoU6DqcFT0gC1+eZC5iAzYLB0KsAC0Qgqmwd0MqGxLv8Efwivr1VT5LZcBD1S7uiNa9xDsj3rgd5ZUdvpnL998E52gw/NwT+IogAAAA==",
@@ -214,7 +217,7 @@ jobs:
           stage0_dir = root / "patches/macos27-stage0"
           for name, encoded in stage0_patches.items():
               destination = stage0_dir / name
-              content = gzip.decompress(base64.b64decode(encoded))
+              content = unpack_payload(encoded)
               destination.parent.mkdir(parents=True, exist_ok=True)
               if not destination.exists() or destination.read_bytes() != content:
                   print(f"refresh {destination} from the workflow copy")
@@ -229,7 +232,7 @@ jobs:
           scripts_dir = root / "scripts"
           for name, encoded in macos27_scripts.items():
               destination = scripts_dir / name
-              content = gzip.decompress(base64.b64decode(encoded))
+              content = unpack_payload(encoded)
               destination.parent.mkdir(parents=True, exist_ok=True)
               if not destination.exists() or destination.read_bytes() != content:
                   print(f"refresh {destination} from the workflow copy")
@@ -250,7 +253,7 @@ jobs:
           }
           for relative, encoded in macos27_files.items():
               destination = root / relative
-              content = gzip.decompress(base64.b64decode(encoded))
+              content = unpack_payload(encoded)
               destination.parent.mkdir(parents=True, exist_ok=True)
               if not destination.exists() or destination.read_bytes() != content:
                   print(f"refresh {destination} from the workflow copy")
@@ -844,6 +847,9 @@ jobs:
           python3 - <<'PY'
           import base64
           import gzip
+          def unpack_payload(encoded):
+              raw = base64.b64decode(encoded)
+              return gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw
           from pathlib import Path
           import re
           import shutil
@@ -912,7 +918,7 @@ jobs:
               destination = revision_dir / name
               if not destination.exists():
                   destination.parent.mkdir(parents=True, exist_ok=True)
-                  destination.write_bytes(gzip.decompress(base64.b64decode(encoded)))
+                  destination.write_bytes(unpack_payload(encoded))
 
           stage0_patches = {
               "series": "H4sIAAAAAAAC/zXMQQrDMAxE0X1OIehaoXfpCYwtx8KOLCSlkNu3Jel63p8HvCJthE+cMk7YjmTFoU6DqcFT0gC1+eZC5iAzYLB0KsAC0Qgqmwd0MqGxLv8Efwivr1VT5LZcBD1S7uiNa9xDsj3rgd5ZUdvpnL998E52gw/NwT+IogAAAA==",
@@ -923,7 +929,7 @@ jobs:
           stage0_dir = root / "patches/macos27-stage0"
           for name, encoded in stage0_patches.items():
               destination = stage0_dir / name
-              content = gzip.decompress(base64.b64decode(encoded))
+              content = unpack_payload(encoded)
               destination.parent.mkdir(parents=True, exist_ok=True)
               if not destination.exists() or destination.read_bytes() != content:
                   print(f"refresh {destination} from the workflow copy")
@@ -938,7 +944,7 @@ jobs:
           scripts_dir = root / "scripts"
           for name, encoded in macos27_scripts.items():
               destination = scripts_dir / name
-              content = gzip.decompress(base64.b64decode(encoded))
+              content = unpack_payload(encoded)
               destination.parent.mkdir(parents=True, exist_ok=True)
               if not destination.exists() or destination.read_bytes() != content:
                   print(f"refresh {destination} from the workflow copy")
@@ -959,7 +965,7 @@ jobs:
           }
           for relative, encoded in macos27_files.items():
               destination = root / relative
-              content = gzip.decompress(base64.b64decode(encoded))
+              content = unpack_payload(encoded)
               destination.parent.mkdir(parents=True, exist_ok=True)
               if not destination.exists() or destination.read_bytes() != content:
                   print(f"refresh {destination} from the workflow copy")
@@ -1806,6 +1812,9 @@ jobs:
           python3 - <<'PY'
           import base64
           import gzip
+          def unpack_payload(encoded):
+              raw = base64.b64decode(encoded)
+              return gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw
           from pathlib import Path
           import re
           import shutil
@@ -1874,7 +1883,7 @@ jobs:
               destination = revision_dir / name
               if not destination.exists():
                   destination.parent.mkdir(parents=True, exist_ok=True)
-                  destination.write_bytes(gzip.decompress(base64.b64decode(encoded)))
+                  destination.write_bytes(unpack_payload(encoded))
 
           stage0_patches = {
               "series": "H4sIAAAAAAAC/zXMQQrDMAxE0X1OIehaoXfpCYwtx8KOLCSlkNu3Jel63p8HvCJthE+cMk7YjmTFoU6DqcFT0gC1+eZC5iAzYLB0KsAC0Qgqmwd0MqGxLv8Efwivr1VT5LZcBD1S7uiNa9xDsj3rgd5ZUdvpnL998E52gw/NwT+IogAAAA==",
@@ -1885,7 +1894,7 @@ jobs:
           stage0_dir = root / "patches/macos27-stage0"
           for name, encoded in stage0_patches.items():
               destination = stage0_dir / name
-              content = gzip.decompress(base64.b64decode(encoded))
+              content = unpack_payload(encoded)
               destination.parent.mkdir(parents=True, exist_ok=True)
               if not destination.exists() or destination.read_bytes() != content:
                   print(f"refresh {destination} from the workflow copy")
@@ -1900,7 +1909,7 @@ jobs:
           scripts_dir = root / "scripts"
           for name, encoded in macos27_scripts.items():
               destination = scripts_dir / name
-              content = gzip.decompress(base64.b64decode(encoded))
+              content = unpack_payload(encoded)
               destination.parent.mkdir(parents=True, exist_ok=True)
               if not destination.exists() or destination.read_bytes() != content:
                   print(f"refresh {destination} from the workflow copy")
@@ -1921,7 +1930,7 @@ jobs:
           }
           for relative, encoded in macos27_files.items():
               destination = root / relative
-              content = gzip.decompress(base64.b64decode(encoded))
+              content = unpack_payload(encoded)
               destination.parent.mkdir(parents=True, exist_ok=True)
               if not destination.exists() or destination.read_bytes() != content:
                   print(f"refresh {destination} from the workflow copy")
