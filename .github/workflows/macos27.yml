@@ -1447,9 +1447,12 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
 
-          bases = sorted(Path("out").glob("feeds/DarwinBoot-*"))
-          if not bases:
-              raise SystemExit("no fetched DarwinBoot feed under out/feeds")
+          bases = [Path("drivers/DarwinBoot")]
+          bases += sorted(Path("out").glob("feeds/DarwinBoot-*"))
+          if not any((base / "DarwinBootPkg/Driver/DarwinBoot.c").is_file() or
+                     (base / "drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c").is_file()
+                     for base in bases):
+              raise SystemExit("no DarwinBoot.c under drivers/DarwinBoot or out/feeds/DarwinBoot-*")
           patched = 0
           for base in bases:
               candidates = [
