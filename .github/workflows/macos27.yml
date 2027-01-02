@@ -361,6 +361,7 @@ jobs:
           [os_overrides."macos-27.3-26C5035r"."payload"."adt"]
           chip_id = "6050"
           root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+          packed_data_ramdisk = true
           # XNU's pre-MMU bootstrap page tables cover 16 pages; the 8 GiB iOS window
           # built from the base ADT overflows that guard and spins before the MMU enable.
           owned_memory_size = "0x10000000"
@@ -1075,6 +1076,7 @@ jobs:
           [os_overrides."macos-27.3-26C5035r"."payload"."adt"]
           chip_id = "6050"
           root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+          packed_data_ramdisk = true
           # XNU's pre-MMU bootstrap page tables cover 16 pages; the 8 GiB iOS window
           # built from the base ADT overflows that guard and spins before the MMU enable.
           owned_memory_size = "0x10000000"
@@ -1436,6 +1438,73 @@ jobs:
               patched += 1
           if patched == 0:
               raise SystemExit("no UniXNU patch-xnu-entry-probe.py found")
+          PY
+
+      - name: Instrument DarwinBoot window allocation failure
+        working-directory: unixnu
+        run: |
+          ./unixnu fetch DarwinBoot --os macos-27
+          python3 - <<'PY'
+          from pathlib import Path
+
+          bases = sorted(Path("out").glob("feeds/DarwinBoot-*"))
+          if not bases:
+              raise SystemExit("no fetched DarwinBoot feed under out/feeds")
+          patched = 0
+          for base in bases:
+              candidates = [
+                  base / "DarwinBootPkg/Driver/DarwinBoot.c",
+                  base / "drivers/DarwinBoot/DarwinBootPkg/Driver/DarwinBoot.c",
+              ]
+              for source in candidates:
+                  if not source.is_file():
+                      continue
+                  text = source.read_text(encoding="utf-8")
+                  if "MARBLE_DIAG_NO_WINDOW" in text:
+                      print(f"already instrumented: {source}")
+                      patched += 1
+                      continue
+                  old = (
+                      "      }\n"
+                      "    }\n"
+                      "\n"
+                      "  }\n"
+                      "  FreePool (Map);"
+                  )
+                  new = (
+                      "      }\n"
+                      "    }\n"
+                      "    for (;;) { CpuDeadLoop (); } // MARBLE_DIAG_NO_WINDOW: hold the diagnostic screen\n"
+                      "  }\n"
+                      "  FreePool (Map);"
+                  )
+                  if text.count(old) != 1:
+                      raise SystemExit(f"unexpected AllocateWindow failure block in {source}")
+                  text = text.replace(old, new, 1)
+                  anchor_block = (
+                      "  Status = ReadBootVideo (Video);\n"
+                      "  if (EFI_ERROR (Status)) { goto Fail; }\n"
+                      "  Status = AllocateWindow (&Kernel, WindowSize, &Address);\n"
+                  )
+                  info_block = (
+                      "  Status = ReadBootVideo (Video);\n"
+                      "  if (EFI_ERROR (Status)) { goto Fail; }\n"
+                      "  {\n"
+                      "    CHAR16 Info[96];\n"
+                      "    UnicodeSPrint (Info, sizeof (Info), L\"IMG %lx RD %lx TREE %lx WIN %lx\",\n"
+                      "                   (UINT64)ImageSize, (UINT64)Request->RamdiskSize, (UINT64)TreeSize, (UINT64)WindowSize);\n"
+                      "    DiagDraw (Info, 9);\n"
+                      "  }\n"
+                      "  Status = AllocateWindow (&Kernel, WindowSize, &Address);\n"
+                  )
+                  if text.count(anchor_block) != 1:
+                      raise SystemExit(f"unexpected AllocateWindow call site in {source}")
+                  text = text.replace(anchor_block, info_block, 1)
+                  source.write_text(text, encoding="utf-8")
+                  print(f"instrumented {source}")
+                  patched += 1
+          if patched == 0:
+              raise SystemExit("no DarwinBoot.c under the fetched DarwinBoot feed")
           PY
 
       - name: Resolve kernel artifact run
@@ -1999,6 +2068,7 @@ jobs:
           [os_overrides."macos-27.3-26C5035r"."payload"."adt"]
           chip_id = "6050"
           root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+          packed_data_ramdisk = true
           # XNU's pre-MMU bootstrap page tables cover 16 pages; the 8 GiB iOS window
           # built from the base ADT overflows that guard and spins before the MMU enable.
           owned_memory_size = "0x10000000"
