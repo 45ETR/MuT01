@@ -1352,7 +1352,6 @@ jobs:
         run: |
           if [ -n "$UNIXNU_UNIQUE_CHIP_ID" ]; then echo "::add-mask::$UNIXNU_UNIQUE_CHIP_ID"; fi
           [[ "$UNIXNU_UNIQUE_CHIP_ID" =~ ^(0[xX])?[0-9a-fA-F]{1,16}$ && "$UNIXNU_UNIQUE_CHIP_ID" =~ [1-9a-fA-F] ]] || { echo "UNIXNU_UNIQUE_CHIP_ID must be a nonzero hexadecimal value fitting 64 bits"; exit 1; }
-          test "$SKIP_SETUP" != true || { echo "stage-0 boot does not use skip_setup without a Data seed"; exit 1; }
 
       - name: Report toolchain and disk space
         if: ${{ inputs.steps != 'system disk' }}
@@ -1571,7 +1570,7 @@ jobs:
           ./unixnu build firmware --os macos-27 --target RELEASE
 
       - name: Build payload
-        if: ${{ inputs.steps == 'kernel payload' }}
+        if: ${{ inputs.steps == 'kernel payload' || inputs.steps == 'package' || inputs.steps == 'kernel stage0 boot' }}
         working-directory: unixnu
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1629,22 +1628,12 @@ jobs:
             test -z "$DATA_SEED_SHA256" || { echo "MACOS27_DATA_SEED_URL must be set when MACOS27_DATA_SEED_SHA256 is set"; exit 1; }
             test "$SKIP_SETUP" != "true" || { echo "skip_setup requires a verified Data seed"; exit 1; }
             unset DATA_SEED_URL DATA_SEED_SHA256
-            ./unixnu build payload --os macos-27
+            echo "CONFIG_XNU_OWNER_DATA_MOUNT requires system_disk_release (or MACOS27_DATA_SEED_URL with MACOS27_DATA_SEED_SHA256) to build the payload" >&2
+            exit 1
           fi
 
-      - name: Build seed-free macOS stage-0 payload
-        if: ${{ inputs.steps == 'kernel stage0 boot' || inputs.steps == 'package' }}
-        working-directory: unixnu
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          UNIXNU_UNIQUE_CHIP_ID: "0x0000043bd773bb56"
-        run: |
-          if [ -n "$UNIXNU_UNIQUE_CHIP_ID" ]; then echo "::add-mask::$UNIXNU_UNIQUE_CHIP_ID"; fi
-          test -n "$UNIXNU_UNIQUE_CHIP_ID" || { echo "UNIXNU_UNIQUE_CHIP_ID is required for stage-0 payload"; exit 1; }
-          ./unixnu build payload --os macos-27 --uefi "$GITHUB_WORKSPACE/uefi-marble"
-
-      - name: Package temporary macOS stage-0 boot image
-        if: ${{ inputs.steps == 'kernel stage0 boot' || inputs.steps == 'package' }}
+      - name: Package macOS payload boot image with Data seed
+        if: ${{ inputs.steps == 'kernel payload' || inputs.steps == 'package' || inputs.steps == 'kernel stage0 boot' }}
         working-directory: unixnu
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -1658,48 +1647,11 @@ jobs:
           ./unixnu bootimg --os macos-27 --target RELEASE --uefi "$GITHUB_WORKSPACE/uefi-marble" \
             --dtb "$dtb" --ramdisk "$work/payload/payload.img"
           boot_dir="$work/boot"
-          test -s "$boot_dir/boot.img" || { echo "macOS stage-0 boot image was not generated"; exit 1; }
-          test -s "$boot_dir/boot.json" || { echo "macOS stage-0 boot manifest was not generated"; exit 1; }
-          python3 - "$work" <<'PY'
-          import json
-          import os
-          import sys
-          from pathlib import Path
-          work = Path(sys.argv[1])
-          manifest = json.loads((work / "boot/boot.json").read_text(encoding="utf-8"))
-          payload = json.loads((work / "payload/payload.json").read_text(encoding="utf-8"))
-          kernel = json.loads((work / "kernel/kernel.json").read_text(encoding="utf-8"))
-          image = work / "boot/boot.img"
-          if manifest.get("header_version") != 4 or manifest.get("ramdisk_bytes") != payload["payload_bytes"]:
-              raise SystemExit("boot image header or ramdisk does not match the marble stage-0 payload")
-          if not payload["payload_bytes"] or payload["data_ramdisk_sha256"] is not None:
-              raise SystemExit("stage-0 payload must contain a kernel and have no Data seed")
-          if payload["kernel_sha256"] != kernel["candidate_sha256"]:
-              raise SystemExit("payload source kernel differs from the stage-0 XNU candidate")
-          if os.environ.get("ENTRY_PROBE_DELAY", "").strip():
-              if payload["payload_kernel_sha256"] == kernel["candidate_sha256"]:
-                  raise SystemExit("entry probe requested but the payload kernel was not patched")
-          elif payload["payload_kernel_sha256"] != kernel["candidate_sha256"]:
-              raise SystemExit("payload kernel differs from the stage-0 XNU candidate")
-          print(f"stage-0 boot image contains {manifest['ramdisk_bytes']} payload bytes")
-          PY
-
-      - name: Package macOS payload boot image with Data seed
-        if: ${{ inputs.steps == 'kernel payload' }}
-        working-directory: unixnu
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          work="out/marble/macos-27.3-26C5035r/marble_macos"
-          dtb="$DEVICE_DIR/firmware/inputs/marble_live.dtb"
-          test -s "$dtb" || { echo "marble firmware DTB is missing"; exit 1; }
-          ./unixnu bootimg --os macos-27 --target RELEASE --uefi "$GITHUB_WORKSPACE/uefi-marble" \
-            --dtb "$dtb" --ramdisk "$work/payload/payload.img"
-          boot_dir="$work/boot"
           test -s "$boot_dir/boot.img" || { echo "macOS payload boot image was not generated"; exit 1; }
           test -s "$boot_dir/boot.json" || { echo "macOS payload boot manifest was not generated"; exit 1; }
           python3 - "$work" <<'PY'
           import json
+          import os
           import sys
           from pathlib import Path
           work = Path(sys.argv[1])
@@ -1712,7 +1664,10 @@ jobs:
               raise SystemExit("kernel payload boot image must contain a Data seed")
           if payload["kernel_sha256"] != kernel["candidate_sha256"]:
               raise SystemExit("payload source kernel differs from the XNU candidate")
-          if payload["payload_kernel_sha256"] != payload["kernel_sha256"]:
+          if os.environ.get("ENTRY_PROBE_DELAY", "").strip():
+              if payload["payload_kernel_sha256"] == kernel["candidate_sha256"]:
+                  raise SystemExit("entry probe requested but the payload kernel was not patched")
+          elif payload["payload_kernel_sha256"] != payload["kernel_sha256"]:
               raise SystemExit("kernel payload boot image unexpectedly carries a patched kernel")
           print(f"macOS payload boot image contains {manifest['ramdisk_bytes']} payload bytes and a Data seed")
           PY
