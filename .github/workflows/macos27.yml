@@ -1241,6 +1241,46 @@ jobs:
           ./unixnu ipsw info --os macos-27
           ./unixnu status --json --os macos-27 > "$GITHUB_WORKSPACE/macos27-status.json"
 
+      - name: Patch UniXNU entry probe symbol parsing
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          old = (
+              "        parts = line.split()\n"
+              "        if len(parts) == 3:\n"
+              "            table.setdefault(int(parts[0], 16), parts[2])\n"
+          )
+          new = (
+              "        parts = line.split()\n"
+              "        if len(parts) == 3:\n"
+              "            try:\n"
+              "                address = int(parts[0], 16)\n"
+              "            except ValueError:\n"
+              "                continue\n"
+              "            table.setdefault(address, parts[2])\n"
+          )
+          roots = [Path("unixnu/scripts")]
+          roots += sorted(Path("unixnu").glob("out/*/*/*/tree/scripts"))
+          patched = 0
+          for root in roots:
+              script = root / "patch-xnu-entry-probe.py"
+              if not script.is_file():
+                  continue
+              text = script.read_text(encoding="utf-8")
+              if "address = int(parts[0], 16)" in text:
+                  print(f"already patched: {script}")
+                  patched += 1
+                  continue
+              if text.count(old) != 1:
+                  raise SystemExit(f"unexpected symbol table parser in {script}")
+              script.write_text(text.replace(old, new, 1), encoding="utf-8")
+              print(f"patched llvm-nm header handling: {script}")
+              patched += 1
+          if patched == 0:
+              raise SystemExit("no UniXNU patch-xnu-entry-probe.py found")
+          PY
+
       - name: Resolve kernel artifact run
         id: kernel-artifact
         env:
