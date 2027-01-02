@@ -54,6 +54,10 @@ on:
         required: false
         type: boolean
         default: false
+      entry_probe_delay:
+        description: "Entry-probe reset delay in seconds; when set the payload kernel draws stage 1/2 bars and resets after the MMU is on"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -397,9 +401,12 @@ jobs:
           cp -R "unixnu/profiles/os/macos-27.3-26C5035r" "device/profiles/os/macos-27.3-26C5035r"
 
       - name: Prepare CI source overrides
+        env:
+          ENTRY_PROBE_DELAY: ${{ inputs.entry_probe_delay }}
         run: |
           python3 - <<'PY'
           import json
+          import os
           from pathlib import Path
           import tomllib
 
@@ -440,6 +447,20 @@ jobs:
           ]
           local = root / "local.toml"
           local.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          delay = os.environ.get("ENTRY_PROBE_DELAY", "").strip()
+          if delay:
+              if not delay.isdigit() or int(delay) <= 0:
+                  raise SystemExit("entry_probe_delay must be a positive integer number of seconds")
+              section = '[os_overrides."macos-27.3-26C5035r"."payload"]\n'
+              board_text = board_path.read_text(encoding="utf-8")
+              if section not in board_text:
+                  raise SystemExit("staged board.toml has no macOS payload override for the entry probe")
+              if "entry_probe_reset_delay" not in board_text:
+                  board_path.write_text(
+                      board_text.replace(section, section + f"entry_probe_reset_delay = {int(delay)}\n", 1),
+                      encoding="utf-8",
+                  )
+              print(f"macOS payload entry probe reset delay: {int(delay)} s")
           print(f"wrote {local} with SoC {soc_name}; validated {len(components)} pinned UniXNU components")
           PY
 
@@ -1019,9 +1040,12 @@ jobs:
           cp -R "unixnu/profiles/os/macos-27.3-26C5035r" "device/profiles/os/macos-27.3-26C5035r"
 
       - name: Prepare CI source overrides
+        env:
+          ENTRY_PROBE_DELAY: ${{ inputs.entry_probe_delay }}
         run: |
           python3 - <<'PY'
           import json
+          import os
           from pathlib import Path
           import tomllib
 
@@ -1062,6 +1086,20 @@ jobs:
           ]
           local = root / "local.toml"
           local.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          delay = os.environ.get("ENTRY_PROBE_DELAY", "").strip()
+          if delay:
+              if not delay.isdigit() or int(delay) <= 0:
+                  raise SystemExit("entry_probe_delay must be a positive integer number of seconds")
+              section = '[os_overrides."macos-27.3-26C5035r"."payload"]\n'
+              board_text = board_path.read_text(encoding="utf-8")
+              if section not in board_text:
+                  raise SystemExit("staged board.toml has no macOS payload override for the entry probe")
+              if "entry_probe_reset_delay" not in board_text:
+                  board_path.write_text(
+                      board_text.replace(section, section + f"entry_probe_reset_delay = {int(delay)}\n", 1),
+                      encoding="utf-8",
+                  )
+              print(f"macOS payload entry probe reset delay: {int(delay)} s")
           print(f"wrote {local} with SoC {soc_name}; validated {len(components)} pinned UniXNU components")
           PY
 
@@ -1411,6 +1449,7 @@ jobs:
         working-directory: unixnu
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          ENTRY_PROBE_DELAY: ${{ inputs.entry_probe_delay }}
         run: |
           work="out/marble/macos-27.3-26C5035r/marble_macos"
           dtb="$DEVICE_DIR/firmware/inputs/marble_live.dtb"
@@ -1424,6 +1463,7 @@ jobs:
           test -s "$boot_dir/boot.json" || { echo "macOS stage-0 boot manifest was not generated"; exit 1; }
           python3 - "$work" <<'PY'
           import json
+          import os
           import sys
           from pathlib import Path
           work = Path(sys.argv[1])
@@ -1435,7 +1475,12 @@ jobs:
               raise SystemExit("boot image header or ramdisk does not match the marble stage-0 payload")
           if not payload["payload_bytes"] or payload["data_ramdisk_sha256"] is not None:
               raise SystemExit("stage-0 payload must contain a kernel and have no Data seed")
-          if payload["payload_kernel_sha256"] != kernel["candidate_sha256"]:
+          if payload["kernel_sha256"] != kernel["candidate_sha256"]:
+              raise SystemExit("payload source kernel differs from the stage-0 XNU candidate")
+          if os.environ.get("ENTRY_PROBE_DELAY", "").strip():
+              if payload["payload_kernel_sha256"] == kernel["candidate_sha256"]:
+                  raise SystemExit("entry probe requested but the payload kernel was not patched")
+          elif payload["payload_kernel_sha256"] != kernel["candidate_sha256"]:
               raise SystemExit("payload kernel differs from the stage-0 XNU candidate")
           print(f"stage-0 boot image contains {manifest['ramdisk_bytes']} payload bytes")
           PY
@@ -1818,9 +1863,12 @@ jobs:
           cp -R "unixnu/profiles/os/macos-27.3-26C5035r" "device/profiles/os/macos-27.3-26C5035r"
 
       - name: Prepare CI source overrides
+        env:
+          ENTRY_PROBE_DELAY: ${{ inputs.entry_probe_delay }}
         run: |
           python3 - <<'PY'
           import json
+          import os
           from pathlib import Path
           import tomllib
 
@@ -1861,6 +1909,20 @@ jobs:
           ]
           local = root / "local.toml"
           local.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          delay = os.environ.get("ENTRY_PROBE_DELAY", "").strip()
+          if delay:
+              if not delay.isdigit() or int(delay) <= 0:
+                  raise SystemExit("entry_probe_delay must be a positive integer number of seconds")
+              section = '[os_overrides."macos-27.3-26C5035r"."payload"]\n'
+              board_text = board_path.read_text(encoding="utf-8")
+              if section not in board_text:
+                  raise SystemExit("staged board.toml has no macOS payload override for the entry probe")
+              if "entry_probe_reset_delay" not in board_text:
+                  board_path.write_text(
+                      board_text.replace(section, section + f"entry_probe_reset_delay = {int(delay)}\n", 1),
+                      encoding="utf-8",
+                  )
+              print(f"macOS payload entry probe reset delay: {int(delay)} s")
           print(f"wrote {local} with SoC {soc_name}; validated {len(components)} pinned UniXNU components")
           PY
 
