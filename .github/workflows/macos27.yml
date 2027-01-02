@@ -344,6 +344,7 @@ jobs:
           [os_overrides."macos-27.3-26C5035r"."payload"."adt"]
           chip_id = "6050"
           root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+          owned_memory_size = "0x10000000"
 
           [os_overrides."macos-27.3-26C5035r"."payload"."runtime"]
           enabled = false
@@ -461,6 +462,27 @@ jobs:
                       encoding="utf-8",
                   )
               print(f"macOS payload entry probe reset delay: {int(delay)} s")
+          adt_header = '[os_overrides."macos-27.3-26C5035r"."payload"."adt"]'
+          board_text = board_path.read_text(encoding="utf-8")
+          stage0_payload = tomllib.loads(board_text).get("os_overrides", {}).get("macos-27.3-26C5035r", {}).get("payload", {})
+          if adt_header in board_text and stage0_payload.get("adt", {}).get("owned_memory_size") != "0x10000000":
+              out_lines = []
+              in_adt = False
+              inserted = False
+              for line in board_text.splitlines():
+                  stripped = line.strip()
+                  if stripped.startswith("[") and stripped.endswith("]"):
+                      in_adt = (stripped == adt_header)
+                      out_lines.append(line)
+                      if in_adt and not inserted:
+                          out_lines.append('owned_memory_size = "0x10000000"')
+                          inserted = True
+                      continue
+                  if in_adt and stripped.startswith("owned_memory_size"):
+                      continue
+                  out_lines.append(line)
+              board_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+              print("macOS stage-0 ADT window pinned to 256 MiB")
           print(f"wrote {local} with SoC {soc_name}; validated {len(components)} pinned UniXNU components")
           PY
 
@@ -983,6 +1005,7 @@ jobs:
           [os_overrides."macos-27.3-26C5035r"."payload"."adt"]
           chip_id = "6050"
           root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+          owned_memory_size = "0x10000000"
 
           [os_overrides."macos-27.3-26C5035r"."payload"."runtime"]
           enabled = false
@@ -1100,6 +1123,27 @@ jobs:
                       encoding="utf-8",
                   )
               print(f"macOS payload entry probe reset delay: {int(delay)} s")
+          adt_header = '[os_overrides."macos-27.3-26C5035r"."payload"."adt"]'
+          board_text = board_path.read_text(encoding="utf-8")
+          stage0_payload = tomllib.loads(board_text).get("os_overrides", {}).get("macos-27.3-26C5035r", {}).get("payload", {})
+          if adt_header in board_text and stage0_payload.get("adt", {}).get("owned_memory_size") != "0x10000000":
+              out_lines = []
+              in_adt = False
+              inserted = False
+              for line in board_text.splitlines():
+                  stripped = line.strip()
+                  if stripped.startswith("[") and stripped.endswith("]"):
+                      in_adt = (stripped == adt_header)
+                      out_lines.append(line)
+                      if in_adt and not inserted:
+                          out_lines.append('owned_memory_size = "0x10000000"')
+                          inserted = True
+                      continue
+                  if in_adt and stripped.startswith("owned_memory_size"):
+                      continue
+                  out_lines.append(line)
+              board_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+              print("macOS stage-0 ADT window pinned to 256 MiB")
           print(f"wrote {local} with SoC {soc_name}; validated {len(components)} pinned UniXNU components")
           PY
 
@@ -1846,6 +1890,7 @@ jobs:
           [os_overrides."macos-27.3-26C5035r"."payload"."adt"]
           chip_id = "6050"
           root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+          owned_memory_size = "0x10000000"
 
           [os_overrides."macos-27.3-26C5035r"."payload"."runtime"]
           enabled = false
@@ -1963,6 +2008,27 @@ jobs:
                       encoding="utf-8",
                   )
               print(f"macOS payload entry probe reset delay: {int(delay)} s")
+          adt_header = '[os_overrides."macos-27.3-26C5035r"."payload"."adt"]'
+          board_text = board_path.read_text(encoding="utf-8")
+          stage0_payload = tomllib.loads(board_text).get("os_overrides", {}).get("macos-27.3-26C5035r", {}).get("payload", {})
+          if adt_header in board_text and stage0_payload.get("adt", {}).get("owned_memory_size") != "0x10000000":
+              out_lines = []
+              in_adt = False
+              inserted = False
+              for line in board_text.splitlines():
+                  stripped = line.strip()
+                  if stripped.startswith("[") and stripped.endswith("]"):
+                      in_adt = (stripped == adt_header)
+                      out_lines.append(line)
+                      if in_adt and not inserted:
+                          out_lines.append('owned_memory_size = "0x10000000"')
+                          inserted = True
+                      continue
+                  if in_adt and stripped.startswith("owned_memory_size"):
+                      continue
+                  out_lines.append(line)
+              board_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+              print("macOS stage-0 ADT window pinned to 256 MiB")
           print(f"wrote {local} with SoC {soc_name}; validated {len(components)} pinned UniXNU components")
           PY
 
