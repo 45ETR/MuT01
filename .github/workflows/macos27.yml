@@ -1576,6 +1576,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
+          UNIXNU_UEFI: ${{ github.workspace }}/uefi-marble
           UNIXNU_UNIQUE_CHIP_ID: "0x0000043bd773bb56"
           DATA_SEED_URL: ${{ secrets.MACOS27_DATA_SEED_URL }}
           DATA_SEED_SHA256: ${{ secrets.MACOS27_DATA_SEED_SHA256 }}
