@@ -1664,9 +1664,10 @@ jobs:
               raise SystemExit("kernel payload boot image must contain a Data seed")
           if payload["kernel_sha256"] != kernel["candidate_sha256"]:
               raise SystemExit("payload source kernel differs from the XNU candidate")
-          if os.environ.get("ENTRY_PROBE_DELAY", "").strip():
+          probe = payload.get("panic_screen") or os.environ.get("ENTRY_PROBE_DELAY", "").strip()
+          if probe:
               if payload["payload_kernel_sha256"] == kernel["candidate_sha256"]:
-                  raise SystemExit("entry probe requested but the payload kernel was not patched")
+                  raise SystemExit("panic screen or entry probe requested but the payload kernel was not patched")
           elif payload["payload_kernel_sha256"] != payload["kernel_sha256"]:
               raise SystemExit("kernel payload boot image unexpectedly carries a patched kernel")
           print(f"macOS payload boot image contains {manifest['ramdisk_bytes']} payload bytes and a Data seed")
