@@ -44,11 +44,6 @@ on:
         required: true
         type: boolean
         default: false
-      upload_boot_image:
-        description: "Upload the temporary boot image, which contains the device chip ID"
-        required: true
-        type: boolean
-        default: false
       diag_boot:
         description: "Temporarily instrument UniXNURamDiskDxe to paint HOB, FDT and ramdisk diagnostics on screen"
         required: false
@@ -1580,8 +1575,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Upload temporary boot image with explicit opt-in
-        if: ${{ success() && (inputs.steps == 'kernel stage0 boot' || inputs.steps == 'package') && inputs.upload_boot_image }}
+      - name: Upload temporary boot image
+        if: ${{ success() && (inputs.steps == 'kernel stage0 boot' || inputs.steps == 'package') }}
         uses: actions/upload-artifact@v7
         with:
           name: marble-macos27-stage0-boot-${{ github.run_attempt }}
